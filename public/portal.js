@@ -2558,6 +2558,17 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     }
   });
 
+  root.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+    const periodButton = target?.closest("[data-dashboard-period]");
+    if (!periodButton) return;
+    event.preventDefault();
+    if (dashboardData?.access?.role !== "owner") {
+      notify("Access denied", "workspace-message");
+      return;
+    }
+    void refreshOwnerDashboardPeriod(periodButton.dataset.dashboardPeriod || "today");
+  }, true);
   root.addEventListener("click", async (event) => {
     const historyPageButton = event.target.closest("[data-history-page]");
     if (historyPageButton && !historyPageButton.disabled) {
@@ -2587,13 +2598,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         tab.setAttribute("aria-selected", String(selected));
       });
       root.querySelectorAll("[data-feedback-section]").forEach((section) => { section.hidden = section.dataset.feedbackSection !== selectedTab; });
-      return;
-    }
-    const periodButton = event.target.closest("[data-dashboard-period]");
-    if (periodButton) {
-      if (dashboardData?.access.role !== "owner") return;
-      const selectedPeriod = periodButton.dataset.dashboardPeriod || "today";
-      await refreshOwnerDashboardPeriod(selectedPeriod);
       return;
     }
     const button = event.target.closest("[data-action]"); if (!button) return;
