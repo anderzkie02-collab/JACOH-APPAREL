@@ -39,7 +39,7 @@ May 16 quarter, 48 buwan, at 421 araw na may order. May 1,215 order line at 1,82
 - `src/api.js` — Owner-only `GET /api/olap/cube` endpoint na may cache header.
 - `public/portal.js` — idinagdag ang OLAP Cube Explorer sa kasalukuyang OLAP Analytics page; nanatili ang dating report.
 - `public/portal.css` — estilo at responsive layout na sumusunod sa kasalukuyang portal.
-- `tests/admin-access.test.js` at `tests/workspace-navigation.test.js` — in-update ang test doubles para kilalanin ang bagong module at state.
+- `tests/admin-access.test.js` — in-update ang test double para kilalanin ang bagong module.
 
 ## 4. Fact, measures, dimensions, at hierarchy
 
