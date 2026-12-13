@@ -7,10 +7,10 @@ const STATUS_OPTIONS = [
   { value: "inactive", label: "Inactive" }
 ];
 
-function transactionScopeClause(scope) {
-  if (scope === "all") return "o.id IS NOT NULL";
+function transactionScopeClause(scope, alias = "o") {
+  if (scope === "all") return alias + ".id IS NOT NULL";
   if (scope !== "live" && scope !== "demo") throw Object.assign(new Error("Choose live or demo transactions."), { statusCode: 400 });
-  return scope === "demo" ? "o.id LIKE 'JH-TEST-%'" : "o.id NOT LIKE 'JH-TEST-%'";
+  return scope === "demo" ? alias + ".id LIKE 'JH-TEST-%'" : alias + ".id NOT LIKE 'JH-TEST-%'";
 }
 
 function jsonObject(value) {
@@ -24,13 +24,15 @@ function normalizeCustomer(row) {
   const accountId = row.userId == null ? null : Number(row.userId);
   const accountActive = row.accountActive === true || row.accountActive === "true" || row.accountActive === "t" || Number(row.accountActive) === 1;
   const isRestricted = row.suspensionStatus === "temporary" || row.suspensionStatus === "permanent";
-  const isActive = accountId == null || (accountActive && !isRestricted);
+  const hasAccount = accountId != null;
+  const isActive = hasAccount && accountActive && !isRestricted;
   const type = row.type === "walk_in" ? "walk_in" : "registered";
   const location = [row.address || details.formattedStreet, row.city || details.formattedCity || details.province].filter(value => String(value || "").trim()).join(", ");
   return {
     key: row.key || (row.customerId != null ? "customer-" + row.customerId : "user-" + row.userId),
     customerId: row.customerId == null ? null : Number(row.customerId),
     userId: accountId,
+    hasAccount,
     name: row.name || "",
     email: row.email || "",
     phone: row.phone || "",
@@ -39,8 +41,8 @@ function normalizeCustomer(row) {
     location,
     type,
     typeLabel: TYPE_OPTIONS.find(option => option.value === type)?.label || TYPE_OPTIONS[0].label,
-    statusValue: isActive ? "active" : "inactive",
-    statusLabel: isActive ? "Active" : "Inactive",
+    statusValue: hasAccount ? (isActive ? "active" : "inactive") : "",
+    statusLabel: hasAccount ? (isActive ? "Active" : "Inactive") : "",
     orderCount: Number(row.orderCount || 0),
     lifetimeSpend: Number(row.lifetimeSpend || 0),
     lastOrder: row.lastOrder || null,
@@ -84,12 +86,20 @@ async function loadCustomerDirectory(pool, transactionScope) {
     " LEFT JOIN customer_account_suspensions ca ON ca.user_id=u.id" +
     " LEFT JOIN users actor ON actor.id=ca.suspended_by" +
     " WHERE u.account_type='customer' AND c.id IS NULL" +
-    "), completed_sales AS (" +
+    "), completed_orders AS (" +
     " SELECT o.customer_id,COUNT(*) orderCount,COALESCE(SUM(o.total),0) lifetimeSpend,MAX(o.created_at) lastOrder" +
     " FROM orders o WHERE o.status='completed' AND " + transactionScopeClause(transactionScope) +
     " GROUP BY o.customer_id" +
-    ") SELECT d.*,COALESCE(s.orderCount,0) orderCount,COALESCE(s.lifetimeSpend,0) lifetimeSpend,s.lastOrder" +
-    " FROM directory d LEFT JOIN completed_sales s ON s.customer_id=d.customerId ORDER BY lower(d.name),d.key";
+    "), completed_walk_in_sales AS (" +
+    " SELECT ws.customer_id,COUNT(*) orderCount,COALESCE(SUM(ws.total),0) lifetimeSpend,MAX(ws.created_at) lastOrder" +
+    " FROM walk_in_sales ws WHERE " + transactionScopeClause(transactionScope, "ws") +
+    " GROUP BY ws.customer_id" +
+    ") SELECT d.*," +
+    " CASE WHEN d.type='walk_in' THEN COALESCE(w.orderCount,0) ELSE COALESCE(o.orderCount,0) END orderCount," +
+    " CASE WHEN d.type='walk_in' THEN COALESCE(w.lifetimeSpend,0) ELSE COALESCE(o.lifetimeSpend,0) END lifetimeSpend," +
+    " CASE WHEN d.type='walk_in' THEN w.lastOrder ELSE o.lastOrder END lastOrder" +
+    " FROM directory d LEFT JOIN completed_orders o ON o.customer_id=d.customerId" +
+    " LEFT JOIN completed_walk_in_sales w ON w.customer_id=d.customerId ORDER BY lower(d.name),d.key";
   const [rows] = await pool.execute(query);
   return {
     customers: rows.map(normalizeCustomer),
@@ -136,7 +146,8 @@ async function loadCustomerProfile(pool, key, transactionScope) {
     suspensionStatus: profile.suspensionStatus
   };
   profile.orders = [];
-  if (profile.customerId != null) {
+  profile.walkInSales = [];
+  if (profile.customerId != null && profile.type === "registered") {
     const orderQuery = "SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,o.total,o.created_at createdAt," +
       "COALESCE(string_agg(oi.item_name || ' × ' || oi.quantity::text, ', ' ORDER BY oi.item_name),'') items " +
       "FROM orders o LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.customer_id=? AND " +
@@ -145,7 +156,15 @@ async function loadCustomerProfile(pool, key, transactionScope) {
     const [orders] = await pool.execute(orderQuery, [profile.customerId]);
     profile.orders = orders.map(order => ({ ...order, total: Number(order.total) }));
   }
-  profile.walkInSales = [];
+  if (profile.customerId != null && profile.type === "walk_in") {
+    const walkInQuery = "SELECT ws.id,ws.created_at createdAt,ws.total," +
+      "COALESCE(string_agg(wsi.item_name || ' × ' || wsi.quantity::text, ', ' ORDER BY wsi.item_name),'') items " +
+      "FROM walk_in_sales ws LEFT JOIN walk_in_sale_items wsi ON wsi.sale_id=ws.id WHERE ws.customer_id=? AND " +
+      transactionScopeClause(transactionScope, "ws") +
+      " GROUP BY ws.id,ws.created_at,ws.total ORDER BY ws.created_at DESC";
+    const [sales] = await pool.execute(walkInQuery, [profile.customerId]);
+    profile.walkInSales = sales.map(sale => ({ ...sale, total: Number(sale.total) }));
+  }
   return profile;
 }
 
