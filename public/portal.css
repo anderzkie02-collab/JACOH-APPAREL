@@ -760,3 +760,11 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
  #owner-dashboard .dashboard-date-range{grid-template-columns:minmax(0,1fr)}
  #owner-dashboard .dashboard-date-range .workspace-primary{grid-column:auto}
 }
+.customer-profile-details {
+  padding-inline: 22px;
+}
+.customer-profile-divider {
+  grid-column: 1 / -1;
+  border-top: 1px solid #e6e5dd;
+  margin: 2px 0;
+}
