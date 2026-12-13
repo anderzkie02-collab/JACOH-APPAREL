@@ -19,6 +19,7 @@ const definitions = [
   { id: "analytics", label: "OLAP Analytics", mark: "◫", roles: ["owner"] },
 ];
 const aliases = { dashboard: "overview", product: "products", customer: "customers", users: "staff", "customer-feedback": "inquiries", "activity-logs": "activity", settings: "store-settings", "stock-records": "inventory" };
+const ownerAliases = { ...aliases, analytics: "overview" };
 const panelId = value => aliases[value] || value;
 const commonActions = ["logout", "jump-orders", "close-form", "change-password", "profile", "new-walk-in-sale", "print-walk-in-sale", "advance-order", "cancel-order", "edit-order-delivery", "toggle-notifications", "global-search-result"];
 const ownerActions = ["run-daily-sales-sync", "add-walk-in-customer", "add-walk-in-customer-for-sale", "view-customer", "back-customer-directory", "copy-credentials", "download-report", "export-inventory-report", "print-report", "refresh-olap", "download-olap-report", "restock-pick", "restock", "edit-product", "archive-product", "restore-product", "add-product", "invite-staff", "edit-portal-user", "reset-staff-password", "toggle-staff", "suspend-customer", "enable-customer", "clear-expired-suspension", "reply-inquiry", "new-inquiry", "add-stock-order", "add-supplier", "add-inventory-receipt", "receive-stock-order", "cancel-stock-order"];
@@ -28,7 +29,7 @@ function workspaceAccess(user) {
   const menu = definitions.filter(item => item.roles.includes(role)).map(({roles, ...item}) => item);
   return {
     role, label: role === "owner" ? "Owner" : "Staff", home: role === "owner" ? "/owner" : "/staff",
-    menu, panels: [...menu.map(item => item.id), "profile"], aliases,
+    menu, panels: [...menu.map(item => item.id), "profile"], aliases: role === "owner" ? ownerAliases : aliases,
     actions: [...commonActions, ...(role === "owner" ? ownerActions : [])],
     forms: role === "owner" ? ["password", "profile-update", "stock", "stock-order", "supplier", "product-create", "product-edit", "invite", "portal-user-edit", "inquiry-reply", "inquiry-create", "customer-suspension", "walk-in-customer", "walk-in-sale", "order-delivery"] : ["password", "profile-update", "walk-in-sale", "order-delivery"],
     canManageProducts: role === "owner",
@@ -36,7 +37,8 @@ function workspaceAccess(user) {
   };
 }
 function canOpenPanel(user, requested) {
-  return Boolean(workspaceAccess(user)?.panels.includes(panelId(requested)));
+  const access = workspaceAccess(user);
+  return Boolean(access?.panels.includes(access.aliases[requested] || panelId(requested)));
 }
 function canCallAdminApi(user, method, route) {
   const role = roleOf(user);
