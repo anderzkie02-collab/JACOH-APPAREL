@@ -1926,28 +1926,25 @@
   }
 function dashboardSalesChart(values, periodLabel) {
     const rows = values || [];
+    if (!rows.length) return '<p class="empty-table">Sales will appear after completed transactions.</p>';
     const max = Math.max(1, ...rows.map(item => Number(item.revenue) || 0));
-    const columns = rows.map(item => {
-      const key = String(item.day || "").slice(0, 10);
-      const dateValue = new Date(key + "T00:00:00Z");
-      const label = rows.length === 1 ? new Intl.DateTimeFormat("en", { day: "numeric", timeZone: "UTC" }).format(dateValue)
-        : new Intl.DateTimeFormat("en", { day: "numeric", timeZone: "UTC" }).format(dateValue);
-      const amount = Number(item.revenue) || 0;
-      return '<div class="chart-column" title="' + esc(key) + ' · ' + money(amount) + '"><span style="height:' + Math.max(2, amount / max * 100) + '%"></span><small>' + esc(label) + '</small></div>';
+    const points = rows.map((item, i) => ({ x: rows.length === 1 ? 400 : 70 + i * 680 / (rows.length - 1), y: 230 - (Number(item.revenue) || 0) / max * 190, item }));
+    const grid = Array.from({length:5}, (_,i) => {
+      const y = 230 - i * 47.5;
+      return '<line x1="70" x2="750" y1="'+y+'" y2="'+y+'" stroke="currentColor" opacity=".12"/><text x="60" y="'+(y+4)+'" text-anchor="end">'+esc(new Intl.NumberFormat("en-PH",{notation:"compact"}).format(max*i/4))+'</text>';
     }).join("");
-    return '<div class="sales-chart" style="grid-template-columns:repeat(' + Math.max(1, rows.length) + ',minmax(0,1fr))" role="img" aria-label="Daily sales revenue for ' + esc(periodLabel) + '">' + columns + '</div>';
+    const marks = points.map((point,i) => '<circle cx="'+point.x+'" cy="'+point.y+'" r="4"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></circle>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/6)) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(String(point.item.day).slice(5,10))+'</text>' : '')).join("");
+    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>Sales over time — PHP</title>'+grid+'<polyline points="'+points.map(point=>point.x+','+point.y).join(' ')+'" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>'+marks+'</svg>';
   }
 
   function dashboardCategoryChart(values) {
     const rows = values || [];
     if (!rows.length) return '<p class="empty-table">Sales by category will appear after completed sales.</p>';
     const max = Math.max(1, ...rows.map(item => Number(item.unitsSold) || 0));
-    return '<div class="sales-chart" style="grid-template-columns:repeat(' + rows.length + ',minmax(0,1fr))" role="img" aria-label="Units sold by category">' +
-      rows.map(item => {
-        const units = Number(item.unitsSold) || 0;
-        const label = String(item.category || "");
-        return '<div class="chart-column" title="' + esc(label) + ' · ' + units + ' units"><span style="height:' + Math.max(2, units / max * 100) + '%"></span><small>' + esc(label.slice(0, 3)) + '</small></div>';
-      }).join("") + '</div>';
+    return '<div class="dashboard-category-bars">' + rows.map(item => {
+      const units = Number(item.unitsSold) || 0;
+      return '<div class="category-bar-row"><div><span>'+esc(item.category)+'</span><strong>'+units+' units</strong></div><div class="category-bar-track"><span style="width:'+units/max*100+'%"></span></div></div>';
+    }).join("")+'</div>';
   }
 
   function ownerDashboardMarkup(data) {
@@ -1986,12 +1983,12 @@ function dashboardSalesChart(values, periodLabel) {
       '<div class="order-filters" role="group" aria-label="Dashboard reporting period">' + periods + '</div>' +
       '<section class="metric-grid" aria-label="Owner dashboard metrics">' + cards + '</section>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
-        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">OWNER / OPERATIONS</div><h2>Work that needs attention</h2></div></div>' + attention + '</section>' +
-        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">ONLINE / FULFILLMENT</div><h2>Online orders waiting for action</h2></div><a class="panel-link" href="#orders" data-workspace-nav="orders">VIEW ALL ↗</a></div>' + waitingRows + '</section>' +
-      '</div>' +
-      '<div class="dashboard-grid dashboard-grid-secondary">' +
         '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales over time</h2></div><span class="panel-link">' + esc(periodLabel.toUpperCase()) + '</span></div><div class="sales-total"><strong>' + money(metrics.revenue) + '</strong></div>' + dashboardSalesChart(owner.salesOverTime, periodLabel) + '<div class="chart-foot"><span>REVENUE PER DAY</span><span>PHP</span></div></section>' +
         '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales by category</h2></div><span class="panel-link">UNITS SOLD</span></div>' + dashboardCategoryChart(owner.salesByCategory) + '</section>' +
+      '</div>' +
+      '<div class="dashboard-grid dashboard-grid-secondary">' +
+        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">OWNER / OPERATIONS</div><h2>Work that needs attention</h2></div></div>' + attention + '</section>' +
+        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">ONLINE / FULFILLMENT</div><h2>Online orders waiting for action</h2></div><a class="panel-link" href="#orders" data-workspace-nav="orders">VIEW ALL ↗</a></div>' + waitingRows + '</section>' +
       '</div>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
         '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">PRODUCT PERFORMANCE</div><h2>Top products</h2></div></div>' + topProducts + '</section>' +
