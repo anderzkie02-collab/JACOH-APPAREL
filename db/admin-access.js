@@ -16,7 +16,6 @@ const definitions = [
   { id: "staff", label: "Users", mark: "♧", roles: ["owner"] },
   { id: "activity", label: "Activity", mark: "☷", roles: ["owner"] },
   { id: "store-settings", label: "Store Settings", mark: "⚙", roles: ["owner"], placeholder: "Store settings will be added in a later step." },
-  { id: "analytics", label: "OLAP Analytics", mark: "◫", roles: ["owner"] },
 ];
 const aliases = { dashboard: "overview", product: "products", customer: "customers", users: "staff", "customer-feedback": "inquiries", "activity-logs": "activity", settings: "store-settings", "stock-records": "inventory" };
 const ownerAliases = { ...aliases, analytics: "overview" };
