@@ -1924,7 +1924,7 @@
       </section>
     </div>`;
   }
-function dashboardSalesChart(values, periodLabel) {
+function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const rows = values || [];
     if (!rows.length) return '<p class="empty-table">Sales will appear after completed transactions.</p>';
     const max = Math.max(1, ...rows.map(item => Number(item.revenue) || 0));
@@ -1935,7 +1935,7 @@ function dashboardSalesChart(values, periodLabel) {
       const y = 230 - i * 47.5;
       return '<line x1="70" x2="750" y1="'+y+'" y2="'+y+'" stroke="currentColor" opacity=".12"/><text x="60" y="'+(y+4)+'" text-anchor="end">'+esc(new Intl.NumberFormat("en-PH",{notation:"compact"}).format(max*i/4))+'</text>';
     }).join("");
-    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/6)) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(String(point.item.day).slice(5,10))+'</text>' : '')).join("");
+    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
     return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>Sales over time — vertical bars, PHP</title>'+grid+marks+'</svg>';
   }
 
@@ -1985,15 +1985,15 @@ function dashboardSalesChart(values, periodLabel) {
       '<div class="order-filters" role="group" aria-label="Dashboard reporting period">' + periods + '</div>' +
       '<section class="metric-grid" aria-label="Owner dashboard metrics">' + cards + '</section>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
-        '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales over time</h2></div><span class="panel-link">' + esc(periodLabel.toUpperCase()) + '</span></div><div class="sales-total"><strong>' + money(metrics.revenue) + '</strong></div>' + dashboardSalesChart(owner.salesOverTime, periodLabel) + '<div class="chart-foot"><span>REVENUE PER DAY</span><span>PHP</span></div></section>' +
+        '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales over time</h2></div><span class="panel-link">' + esc((owner.salesChartPeriodLabel || periodLabel).toUpperCase()) + '</span></div><div class="sales-total"><strong>' + money(owner.salesOverTimeTotal ?? metrics.revenue) + '</strong></div>' + dashboardSalesChart(owner.salesOverTime, owner.salesChartPeriodLabel || periodLabel, owner.salesChartGranularity) + '<div class="chart-foot"><span>' + (owner.salesChartGranularity === "month" ? "REVENUE PER MONTH · CURRENT YEAR" : "REVENUE PER DAY") + '</span><span>PHP</span></div></section>' +
         '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales by category</h2></div><span class="panel-link">UNITS SOLD</span></div>' + dashboardCategoryChart(owner.salesByCategory) + '</section>' +
       '</div>' +
-      '<div class="dashboard-grid dashboard-grid-secondary">' +
-        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">OWNER / OPERATIONS</div><h2>Work that needs attention</h2></div></div>' + attention + '</section>' +
-        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">ONLINE / FULFILLMENT</div><h2>Online orders waiting for action</h2></div><a class="panel-link" href="#orders" data-workspace-nav="orders">VIEW ALL ↗</a></div>' + waitingRows + '</section>' +
-      '</div>' +
-      '<div class="dashboard-grid dashboard-grid-secondary">' +
-        '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">PRODUCT PERFORMANCE</div><h2>Top products</h2></div></div>' + topProducts + '</section>' +
+      '<section class="dashboard-panel dashboard-operations" aria-label="Operations overview"><div class="dashboard-operations-grid">' +
+        '<section class="dashboard-operation-column"><div class="panel-heading"><div><div class="eyebrow">OWNER / OPERATIONS</div><h2>Work that needs attention</h2></div></div><div class="dashboard-operation-list" tabindex="0" role="region" aria-label="Work that needs attention">' + attention + '</div></section>' +
+        '<section class="dashboard-operation-column"><div class="panel-heading"><div><div class="eyebrow">ONLINE / FULFILLMENT</div><h2>Online orders waiting for action</h2></div><a class="panel-link" href="#orders" data-workspace-nav="orders">VIEW ALL ↗</a></div><div class="dashboard-operation-list" tabindex="0" role="region" aria-label="Online orders waiting for action">' + waitingRows + '</div></section>' +
+        '<section class="dashboard-operation-column"><div class="panel-heading"><div><div class="eyebrow">PRODUCT PERFORMANCE</div><h2>Top products</h2></div></div><div class="dashboard-operation-list" tabindex="0" role="region" aria-label="Top products">' + topProducts + '</div></section>' +
+      '</div></section>' +
+      '<div class="dashboard-recent-orders">' +
         '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">ORDERS / SALES</div><h2>Recent orders</h2></div></div><div class="table-scroll"><table><thead><tr><th>ORDER / SALE</th><th>CUSTOMER</th><th>DATE</th><th>CHANNEL</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>' + recentRows + '</tbody></table></div></section>' +
       '</div>' +
       '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">OWNER / QUICK ACTIONS</div><h2>Get things moving</h2></div></div><div class="order-filters"><button class="workspace-primary" type="button" data-action="new-walk-in-sale">NEW SALE <span>↗</span></button><button class="panel-link" type="button" data-action="add-walk-in-customer">ADD WALK-IN CUSTOMER ↗</button></div></section>' +
