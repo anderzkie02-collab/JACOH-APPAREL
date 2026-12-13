@@ -719,6 +719,47 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
 @media(max-width:1100px){#owner-dashboard>.dashboard-grid,#owner-dashboard>.dashboard-grid:first-of-type{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){#owner-dashboard>.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#owner-dashboard{gap:16px}#owner-dashboard .panel-heading{flex-wrap:wrap}}
 @media(max-width:420px){#owner-dashboard>.metric-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* Compact operations overview: three lists share one panel. */
+#owner-dashboard .dashboard-operations{padding:24px}
+#owner-dashboard .dashboard-operations-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+#owner-dashboard .dashboard-operation-column{min-width:0}
+#owner-dashboard .dashboard-operation-column+.dashboard-operation-column{border-left:1px solid #deded5;padding-left:24px}
+#owner-dashboard .dashboard-operation-column .panel-heading{padding:0 0 16px;min-height:100px;align-items:flex-start;margin:0}
+#owner-dashboard .dashboard-operation-column .panel-heading h2{font-size:21px;line-height:1.2}
+#owner-dashboard .dashboard-operation-column .panel-heading .panel-link{white-space:nowrap}
+#owner-dashboard .dashboard-operation-list{max-height:320px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;padding-right:6px}
+#owner-dashboard .dashboard-operation-list:focus-visible{outline:2px solid #708b38;outline-offset:2px}
+#owner-dashboard .dashboard-operation-list .stock-alert{padding:12px 0;gap:10px;grid-template-columns:24px minmax(0,1fr) auto}
+#owner-dashboard .dashboard-operation-list .stock-alert strong{font-size:13px;line-height:1.45}
+#owner-dashboard .dashboard-operation-list .stock-alert small{font-size:12px;line-height:1.45}
+#owner-dashboard .dashboard-operation-list .waiting-order-row .status-pill{grid-column:2;justify-self:start;font-size:10px;margin-top:2px}
+#owner-dashboard .dashboard-operation-list .empty-table{padding:20px 0;text-align:left}
+#owner-dashboard .dashboard-recent-orders{min-width:0}
+@media(max-width:1000px){
+ #owner-dashboard .dashboard-operations-grid{grid-template-columns:minmax(0,1fr)}
+ #owner-dashboard .dashboard-operation-column+.dashboard-operation-column{border-left:0;border-top:1px solid #deded5;padding:20px 0 0}
+ #owner-dashboard .dashboard-operation-column .panel-heading{min-height:0}
+ #owner-dashboard .dashboard-operation-list{max-height:240px}
+}
+@media(max-width:600px){#owner-dashboard .dashboard-operations{padding:18px}}
+
+/* Sales period controls and custom date range */
+#owner-dashboard .dashboard-period-controls{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap}
+#owner-dashboard .dashboard-period-controls>.order-filters{margin:0}
+#owner-dashboard .dashboard-date-range{display:grid;grid-template-columns:repeat(2,minmax(150px,190px)) auto;align-items:end;gap:10px}
+#owner-dashboard .dashboard-date-range .workspace-form-field{min-width:0}
+#owner-dashboard .dashboard-date-range .workspace-form-field input{min-height:42px}
+#owner-dashboard .dashboard-date-range .workspace-primary{min-height:42px;white-space:nowrap}
+@media(max-width:760px){
+ #owner-dashboard .dashboard-period-controls{align-items:stretch}
+ #owner-dashboard .dashboard-date-range{grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+ #owner-dashboard .dashboard-date-range .workspace-primary{grid-column:1/-1}
+}
+@media(max-width:420px){
+ #owner-dashboard .dashboard-date-range{grid-template-columns:minmax(0,1fr)}
+ #owner-dashboard .dashboard-date-range .workspace-primary{grid-column:auto}
+}
 .customer-profile-details {
   padding-inline: 22px;
 }
