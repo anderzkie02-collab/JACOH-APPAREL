@@ -108,7 +108,7 @@ node --check public/portal.js
 node --test tests/*.test.js
 ```
 
-Lahat ng **26 tests** ay pumasa. Ang package.json ay walang `build` o `lint` script; kaya walang project build command na mapatakbo. Sa Preview, mag-login bilang Owner, buksan ang **OLAP Analytics**, at subukan ang Rows/Columns, swap, Slice, Dice/Select all, pag-click sa matrix/chart para mag-drill, Roll-up, reset, CSV, at date range hanggang Day.
+Lahat ng **7 OLAP-focused tests** ay pumasa. Ang package.json ay walang `build` o `lint` script; kaya walang project build command na mapatakbo. Sa Preview, mag-login bilang Owner, buksan ang **OLAP Analytics**, at subukan ang Rows/Columns, swap, Slice, Dice/Select all, pag-click sa matrix/chart para mag-drill, Roll-up, reset, CSV, at date range hanggang Day.
 
 Isinagawa ang read-only reconciliation sa live database. Pareho ang direktang `SUM(orders.total)` at cube order value sa bawat taon: `totals_match = true`. Walang database write, migration, o production data modification.
 
