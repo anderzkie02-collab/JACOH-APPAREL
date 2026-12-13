@@ -48,11 +48,14 @@
   let dashboardChangeCheckInFlight = false;
   let dashboardPeriodSequence = 0;
   let workspaceNavigationSequence = 0;
-  let dashboardPeriod = "today";
+  let dashboardPeriod = "monthly";
+  let dashboardDateRange = { from: "", to: "" };
   let globalSearchTimer = 0;
   let globalSearchSequence = 0;
   function dashboardPath() {
-    return "/api/dashboard?period=" + encodeURIComponent(dashboardPeriod);
+    const params = new URLSearchParams({ period: dashboardPeriod });
+    if (dashboardPeriod === "custom" && dashboardDateRange.from && dashboardDateRange.to) { params.set("from", dashboardDateRange.from); params.set("to", dashboardDateRange.to); }
+    return "/api/dashboard?" + params.toString();
   }
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const money = (value) => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 }).format(Number(value) || 0).replace("PHP", "₱").replace(/\s/g, "");
@@ -1956,6 +1959,12 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const periods = (owner.periodOptions || []).map(option =>
       '<button type="button" class="period-button ' + (option.value === selected ? "active" : "") + '" data-dashboard-period="' + esc(option.value) + '" aria-pressed="' + (option.value === selected) + '">' + esc(option.label) + '</button>'
     ).join("");
+    const range = owner.dateRange || { from: "", to: "" };
+    const rangeControls = '<div class="dashboard-period-controls"><div class="order-filters" role="group" aria-label="Dashboard sales period">' + periods + '</div>' +
+      '<div class="dashboard-date-range" role="group" aria-label="Custom sales date range">' +
+      '<label class="workspace-form-field"><span>FROM</span><input type="date" name="dashboardRangeFrom" value="' + esc(range.from) + '" /></label>' +
+      '<label class="workspace-form-field"><span>TO</span><input type="date" name="dashboardRangeTo" value="' + esc(range.to) + '" /></label>' +
+      '<button type="button" class="workspace-primary" data-dashboard-range-apply>APPLY RANGE <span>↗</span></button></div></div>';
     const cards = [
       statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
       statCard("GROSS PROFIT", money(metrics.grossProfit), "Selling price less item cost", "↗"),
@@ -1971,9 +1980,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const waitingRows = (owner.onlineOrdersWaiting || []).map(order =>
       '<a class="stock-alert waiting-order-row" href="#orders" data-workspace-nav="orders"><span class="alert-number">↗</span><div><strong>' + esc(order.id) + ' · ' + esc(order.customerName) + '</strong><small>' + esc(dateTime(order.createdAt)) + '</small></div><span class="status-pill status-' + esc(order.status) + '">' + esc(order.statusLabel) + '</span></a>'
     ).join("") || '<p class="empty-table">No online orders are waiting for action.</p>';
-    const lowRows = (owner.lowStockWatch || []).map(item =>
-      '<a class="stock-alert stock-watch-row" href="#inventory" data-workspace-nav="inventory"><span class="alert-number">!</span><div><strong>' + esc(item.productName) + ' · ' + esc(item.color) + ' / ' + esc(item.size) + '</strong><small>' + esc(item.sku) + ' · ' + Number(item.remaining) + ' remaining</small></div><span class="status-pill status-new">' + esc(item.status) + '</span></a>'
-    ).join("") || '<p class="empty-table">All active variants are above the stock threshold.</p>';
     const topProducts = (owner.topProducts || []).map((item, index) =>
       '<div class="stock-alert"><span class="alert-number">' + String(index + 1).padStart(2, "0") + '</span><div><strong>' + esc(item.name) + '</strong><small>' + Number(item.unitsSold) + ' units sold</small></div></div>'
     ).join("") || '<p class="empty-table">Top products appear after completed sales.</p>';
@@ -1982,10 +1988,10 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     ).join("") || '<tr><td colspan="6" class="empty-table">Recent sales will appear here.</td></tr>';
     const periodLabel = (owner.periodOptions || []).find(item => item.value === selected)?.label || selected;
     return '<section id="owner-dashboard">' +
-      '<div class="order-filters" role="group" aria-label="Dashboard reporting period">' + periods + '</div>' +
+      rangeControls +
       '<section class="metric-grid" aria-label="Owner dashboard metrics">' + cards + '</section>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
-        '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales over time</h2></div><span class="panel-link">' + esc((owner.salesChartPeriodLabel || periodLabel).toUpperCase()) + '</span></div><div class="sales-total"><strong>' + money(owner.salesOverTimeTotal ?? metrics.revenue) + '</strong></div>' + dashboardSalesChart(owner.salesOverTime, owner.salesChartPeriodLabel || periodLabel, owner.salesChartGranularity) + '<div class="chart-foot"><span>' + (owner.salesChartGranularity === "month" ? "REVENUE PER MONTH · CURRENT YEAR" : "REVENUE PER DAY") + '</span><span>PHP</span></div></section>' +
+        '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales over time</h2></div><span class="panel-link">' + esc((owner.salesChartPeriodLabel || periodLabel).toUpperCase()) + '</span></div><div class="sales-total"><strong>' + money(owner.salesOverTimeTotal ?? metrics.revenue) + '</strong></div>' + dashboardSalesChart(owner.salesOverTime, owner.salesChartPeriodLabel || periodLabel, owner.salesChartGranularity) + '<div class="chart-foot"><span>' + (owner.salesChartGranularity === "year" ? "REVENUE PER YEAR" : owner.salesChartGranularity === "month" ? "REVENUE PER MONTH" : "REVENUE PER DAY") + '</span><span>PHP</span></div></section>' +
         '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">COMPLETED SALES</div><h2>Sales by category</h2></div><span class="panel-link">UNITS SOLD</span></div>' + dashboardCategoryChart(owner.salesByCategory) + '</section>' +
       '</div>' +
       '<section class="dashboard-panel dashboard-operations" aria-label="Operations overview"><div class="dashboard-operations-grid">' +
@@ -1996,8 +2002,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       '<div class="dashboard-recent-orders">' +
         '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">ORDERS / SALES</div><h2>Recent orders</h2></div></div><div class="table-scroll"><table><thead><tr><th>ORDER / SALE</th><th>CUSTOMER</th><th>DATE</th><th>CHANNEL</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>' + recentRows + '</tbody></table></div></section>' +
       '</div>' +
-      '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">OWNER / QUICK ACTIONS</div><h2>Get things moving</h2></div></div><div class="order-filters"><button class="workspace-primary" type="button" data-action="new-walk-in-sale">NEW SALE <span>↗</span></button><button class="panel-link" type="button" data-action="add-walk-in-customer">ADD WALK-IN CUSTOMER ↗</button></div></section>' +
-      '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">INVENTORY / WATCH</div><h2>Low-stock watch</h2></div><a class="panel-link" href="#inventory" data-workspace-nav="inventory">VIEW INVENTORY ↗</a></div>' + lowRows + '</section>' +
       '</section>';
   }
 
@@ -2252,6 +2256,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       };
       dashboardData = data;
       if (data.ownerDashboard?.selectedPeriod) dashboardPeriod = data.ownerDashboard.selectedPeriod;
+      dashboardDateRange = data.ownerDashboard?.dateRange || { from: "", to: "" };
       root.dataset.olapCubeInitialized = "false";
       root.innerHTML = dashboard(data);
       if (state.notificationsOpen) {
@@ -2307,11 +2312,17 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     } finally { dashboardRequests--; }
   }
 
-  async function refreshOwnerDashboardPeriod(period) {
-    if (dashboardData?.access.role !== "owner" || !(dashboardData.dashboardPeriodOptions || []).some(option => option.value === period)) return;
+  async function refreshOwnerDashboardPeriod(period, rangeFrom = "", rangeTo = "") {
+    if (dashboardData?.access.role !== "owner" || !["monthly","yearly","custom"].includes(period)) return;
+    if (period === "custom" && (!rangeFrom || !rangeTo || rangeFrom > rangeTo)) {
+      notify("Choose a valid From and To date.", "workspace-message");
+      return;
+    }
     const sequence = ++dashboardPeriodSequence;
     const previousPeriod = dashboardPeriod;
+    const previousRange = { ...dashboardDateRange };
     dashboardPeriod = period;
+    dashboardDateRange = period === "custom" ? { from: rangeFrom, to: rangeTo } : { from: "", to: "" };
     const updateSelection = (value) => root.querySelectorAll("[data-dashboard-period]").forEach((button) => {
       const active = button.dataset.dashboardPeriod === value;
       button.classList.toggle("active", active);
@@ -2322,10 +2333,14 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     if (status) status.textContent = "Updating dashboard…";
     dashboardRequests++;
     try {
-      const result = await api.request("/api/dashboard/period?period=" + encodeURIComponent(period));
-      if (sequence !== dashboardPeriodSequence || dashboardPeriod !== period) return;
+      const params = new URLSearchParams({ period });
+      if (period === "custom") { params.set("from", rangeFrom); params.set("to", rangeTo); }
+      const result = await api.request("/api/dashboard/period?" + params.toString());
+      if (sequence !== dashboardPeriodSequence) return;
       dashboardData.ownerDashboard = { ...(dashboardData.ownerDashboard || {}), ...result.ownerDashboard };
       dashboardData.generatedAt = result.generatedAt || dashboardData.generatedAt;
+      dashboardPeriod = result.ownerDashboard.selectedPeriod;
+      dashboardDateRange = result.ownerDashboard.dateRange || { from: "", to: "" };
       const panel = root.querySelector("#owner-dashboard");
       if (panel) panel.outerHTML = ownerDashboardMarkup(dashboardData);
       const updatedStatus = root.querySelector("[data-sync-status]");
@@ -2333,6 +2348,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     } catch (error) {
       if (sequence === dashboardPeriodSequence) {
         dashboardPeriod = previousPeriod;
+        dashboardDateRange = previousRange;
         updateSelection(previousPeriod);
         const sync = root.querySelector("[data-sync-status]");
         if (sync) sync.textContent = "Dashboard update failed. Retrying automatically.";
@@ -2554,10 +2570,18 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       root.querySelectorAll("[data-feedback-section]").forEach((section) => { section.hidden = section.dataset.feedbackSection !== selectedTab; });
       return;
     }
+    const rangeApply = event.target.closest("[data-dashboard-range-apply]");
+    if (rangeApply) {
+      if (dashboardData?.access.role !== "owner") return;
+      const from = root.querySelector('[name="dashboardRangeFrom"]')?.value || "";
+      const to = root.querySelector('[name="dashboardRangeTo"]')?.value || "";
+      await refreshOwnerDashboardPeriod("custom", from, to);
+      return;
+    }
     const periodButton = event.target.closest("[data-dashboard-period]");
     if (periodButton) {
       if (dashboardData?.access.role !== "owner") return;
-      const selectedPeriod = periodButton.dataset.dashboardPeriod || "today";
+      const selectedPeriod = periodButton.dataset.dashboardPeriod || "monthly";
       await refreshOwnerDashboardPeriod(selectedPeriod);
       return;
     }
