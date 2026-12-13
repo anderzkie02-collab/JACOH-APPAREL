@@ -420,7 +420,15 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
     "COALESCE(SUM(s.gross_profit),0) gross_profit,COALESCE(SUM(s.units_sold),0) items_sold " +
     "FROM period_starts p LEFT JOIN completed_sales s ON s.created_at >= (p.start_date::timestamp AT TIME ZONE 'Asia/Manila') AND s.created_at < " + periodEndSql + " " +
     "GROUP BY p.period_key,p.start_date ORDER BY CASE p.period_key WHEN 'today' THEN 1 WHEN 'week' THEN 2 ELSE 3 END";
-  const dayQuery = salesCte + ", calendar AS (SELECT generate_series(" + period.startSql + "::date," + manilaTodaySql + ",INTERVAL '1 day')::date AS sales_date) " +
+  const monthlyChart = period.key === "month";
+  const yearStartSql = "date_trunc('year',now() AT TIME ZONE 'Asia/Manila')::date";
+  const dayQuery = monthlyChart
+    ? salesCte + ", calendar AS (SELECT generate_series(" + yearStartSql + ",(" + yearStartSql + " + INTERVAL '11 months')::date,INTERVAL '1 month')::date AS sales_date) " +
+      "SELECT calendar.sales_date::text AS sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
+      "LEFT JOIN completed_sales s ON s.created_at >= (calendar.sales_date::timestamp AT TIME ZONE 'Asia/Manila') " +
+      "AND s.created_at < ((calendar.sales_date + INTERVAL '1 month')::timestamp AT TIME ZONE 'Asia/Manila') " +
+      "AND s.created_at < " + periodEndSql + " GROUP BY calendar.sales_date ORDER BY calendar.sales_date"
+    : salesCte + ", calendar AS (SELECT generate_series(" + period.startSql + "::date," + manilaTodaySql + ",INTERVAL '1 day')::date AS sales_date) " +
     "SELECT calendar.sales_date::text AS sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
     "LEFT JOIN completed_sales s ON s.created_at >= (calendar.sales_date::timestamp AT TIME ZONE 'Asia/Manila') " +
     "AND s.created_at < ((calendar.sales_date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila') " +
@@ -458,7 +466,14 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
     selectedPeriod: period.key,
     periodOptions: DASHBOARD_PERIODS.map(({key,label}) => ({value:key,label})),
     periodMetrics,
-    salesOverTime: dayRows.map(row => ({day:String(row.sales_date).slice(0,10),revenue:Number(row.revenue)})),
+    salesChartGranularity: monthlyChart ? "month" : "day",
+    salesChartPeriodLabel: monthlyChart && dayRows.length ? String(dayRows[0].sales_date).slice(0,4) + " · MONTHLY" : period.label,
+    salesOverTimeTotal: dayRows.reduce((sum,row) => sum + Number(row.revenue),0),
+    salesOverTime: dayRows.map(row => ({
+      day:String(row.sales_date).slice(0,10),
+      label: monthlyChart ? new Intl.DateTimeFormat("en", {month:"short",timeZone:"UTC"}).format(new Date(String(row.sales_date).slice(0,10) + "T00:00:00Z")) : String(row.sales_date).slice(5,10),
+      revenue:Number(row.revenue)
+    })),
     salesByCategory: categoryRows.map(row => ({category:row.category,unitsSold:Number(row.units_sold)})),
     topProducts: productRows.map(row => ({productId:row.product_id,name:row.name,unitsSold:Number(row.units_sold)})),
     recentOrders: recentRows.map(row => ({id:row.id,customerName:row.customer_name,createdAt:row.created_at,channel:row.channel,total:Number(row.total),statusLabel:row.channel==="Online" ? (adminOrderStatusLabelByRaw[row.status] || row.status) : "Recorded"}))
