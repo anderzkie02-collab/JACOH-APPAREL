@@ -1250,16 +1250,19 @@
   function customerDirectoryRows(customers) {
     if (!customers.length) return '<tr><td class="empty-table" colspan="9">No customers are in the directory yet.</td></tr>';
     return customers.map(item => {
+      const hasAccount = item.userId !== null && item.userId !== undefined;
       const statusClass = item.statusValue === "active" ? "status-done" : "status-new";
+      const statusCell = '<span class="status-pill' + (hasAccount ? ' ' + statusClass : '') + '">' +
+        esc(hasAccount ? item.statusLabel : '-') + '</span>';
       const typeClass = item.type === "walk_in" ? "status-processing" : "status-ready";
       const search = [item.name,item.email,item.phone].join(" ");
-      return '<tr data-customer-directory-row data-key="' + esc(item.key) + '" data-customer-status="' + esc(item.statusValue) + '" data-customer-type="' + esc(item.type) + '" data-search-row="' + esc(search) + '">' +
+      return '<tr data-customer-directory-row data-key="' + esc(item.key) + '" data-customer-status="' + esc(hasAccount ? item.statusValue : "") + '" data-customer-type="' + esc(item.type) + '" data-search-row="' + esc(search) + '">' +
         '<td><strong>' + esc(item.name) + '</strong></td>' +
         '<td><strong>' + esc(item.email || "—") + '</strong><small>' + esc(item.phone || "—") + '</small></td>' +
         '<td>' + esc(item.location || "—") + '</td><td>' + Number(item.orderCount) + '</td>' +
         '<td>' + money(item.lifetimeSpend) + '</td><td>' + date(item.lastOrder) + '</td>' +
         '<td><span class="status-pill ' + typeClass + '">' + esc(item.typeLabel) + '</span></td>' +
-        '<td><span class="status-pill ' + statusClass + '">' + esc(item.statusLabel) + '</span></td>' +
+        '<td>' + statusCell + '</td>' +
         '<td><button class="table-action" type="button" data-action="view-customer" data-id="' + esc(item.key) + '">VIEW ↗</button></td></tr>';
     }).join("");
   }
@@ -1491,7 +1494,7 @@
       formField("customerSearch", "SEARCH NAME OR EMAIL", { type: "search", required: false, placeholder: "Search name or email" }) +
       selectField("customerStatus", "STATUS", [{ value: "", label: "All statuses" }, ...statuses], "", false) +
       selectField("customerType", "TYPE", [{ value: "", label: "All types" }, ...types], "", false) +
-      '</div><div id="customer-directory"><div class="table-scroll"><table><thead><tr><th>NAME</th><th>EMAIL / PHONE</th><th>LOCATION</th><th>ORDERS</th><th>TOTAL SPENT</th><th>LAST ORDER</th><th>TYPE</th><th>STATUS</th><th>VIEW</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '</div><div id="customer-directory"><div class="table-scroll"><table><thead><tr><th>NAME</th><th>EMAIL / PHONE</th><th>LOCATION</th><th>COMPLETED</th><th>TOTAL SPENT</th><th>LAST PURCHASE</th><th>TYPE</th><th>STATUS</th><th>VIEW</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<p class="customer-search-empty" data-customer-directory-empty hidden>No customers match the selected search and filters.</p></div>' +
       '<div data-customer-profile-slot hidden></div>' +
       '<div class="panel-footnote">COMPLETED ORDERS · ' + customers.length + ' CUSTOMER RECORDS</div></section>';
@@ -1508,7 +1511,14 @@
     }).join("") : '<tr><td class="empty-table" colspan="6">No online orders are recorded for this customer.</td></tr>';
     const walkInSales = Array.isArray(profile.walkInSales) ? profile.walkInSales : [];
     const walkInRows = walkInSales.length ? walkInSales.map(sale => '<tr><td><strong>' + esc(sale.id) + '</strong></td><td>' + date(sale.createdAt) + '</td><td>' + esc(sale.items || "—") + '</td><td>' + money(sale.total) + '</td></tr>').join("") : '<tr><td class="empty-table" colspan="4">No walk-in sales are recorded for this customer.</td></tr>';
+    const purchaseHistory = profile.type === "walk_in"
+      ? '<div class="customer-access-panel"><div class="customer-access-heading"><div><div class="eyebrow">PURCHASE HISTORY</div><h3>WALK-IN SALES</h3></div></div><div class="table-scroll"><table><thead><tr><th>SALE</th><th>DATE</th><th>ITEMS</th><th>TOTAL</th></tr></thead><tbody>' + walkInRows + '</tbody></table></div></div>'
+      : '<div class="customer-access-panel"><div class="customer-access-heading"><div><div class="eyebrow">PURCHASE HISTORY</div><h3>ONLINE ORDERS</h3></div></div><div class="table-scroll"><table><thead><tr><th>ORDER</th><th>DATE</th><th>ITEMS</th><th>PAYMENT</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>' + orderRows + '</tbody></table></div></div>';
     const statusClass = profile.statusValue === "active" ? "status-done" : "status-new";
+    const hasAccount = profile.userId !== null && profile.userId !== undefined;
+    const statusField = '<div class="workspace-form-field"><span>STATUS</span><span class="status-pill' +
+      (hasAccount ? ' ' + statusClass : '') + '">' + esc(hasAccount ? profile.statusLabel : '-') + '</span></div>';
+    const completedLabel = profile.type === "walk_in" ? "COMPLETED SALES" : "COMPLETED ORDERS";
     const typeClass = profile.type === "walk_in" ? "status-processing" : "status-ready";
     return '<section class="dashboard-panel table-panel module-panel customer-profile-panel">' +
       '<div class="panel-heading panel-heading-table"><div><div class="eyebrow">CUSTOMER PROFILE</div><h2>' + esc(profile.name) + '</h2></div><button class="panel-link" type="button" data-action="back-customer-directory">← BACK TO CUSTOMER LIST</button></div>' +
@@ -1517,12 +1527,11 @@
       '<div class="workspace-form-field"><span>PHONE</span><strong>' + esc(profile.phone || "—") + '</strong></div>' +
       '<div class="workspace-form-field workspace-form-field-wide"><span>LOCATION</span><strong>' + esc(profile.location || "—") + '</strong></div>' +
       '<div class="workspace-form-field"><span>TYPE</span><span class="status-pill ' + typeClass + '">' + esc(profile.typeLabel) + '</span></div>' +
-      '<div class="workspace-form-field"><span>STATUS</span><span class="status-pill ' + statusClass + '">' + esc(profile.statusLabel) + '</span></div>' +
-      '<div class="workspace-form-field"><span>COMPLETED ORDERS</span><strong>' + Number(profile.orderCount) + '</strong></div>' +
+      statusField +
+      '<div class="customer-profile-divider" aria-hidden="true"></div>' +
+      '<div class="workspace-form-field"><span>' + completedLabel + '</span><strong>' + Number(profile.orderCount) + '</strong></div>' +
       '<div class="workspace-form-field"><span>TOTAL SPENT</span><strong>' + money(profile.lifetimeSpend) + '</strong></div>' +
-      '</div>' + accountSection +
-      '<div class="customer-access-panel"><div class="customer-access-heading"><div><div class="eyebrow">PURCHASE HISTORY</div><h3>ONLINE ORDERS</h3></div></div><div class="table-scroll"><table><thead><tr><th>ORDER</th><th>DATE</th><th>ITEMS</th><th>PAYMENT</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>' + orderRows + '</tbody></table></div></div>' +
-      '<div class="customer-access-panel"><div class="customer-access-heading"><div><div class="eyebrow">PURCHASE HISTORY</div><h3>WALK-IN SALES</h3></div></div><div class="table-scroll"><table><thead><tr><th>SALE</th><th>DATE</th><th>ITEMS</th><th>TOTAL</th></tr></thead><tbody>' + walkInRows + '</tbody></table></div></div>' +
+      '</div>' + accountSection + purchaseHistory +
       '</section>';
   }
   async function openCustomerProfile(key) {
