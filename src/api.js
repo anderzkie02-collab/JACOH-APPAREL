@@ -19,7 +19,6 @@ const dailySalesSummaryData = require("../db/daily-sales-summary");
 const activityData = require("../db/activity");
 const { roleOf, workspaceAccess, canCallAdminApi, ADMIN_PASSWORD_POLICY } = require("../db/admin-access");
 const { phoneNumber, deliveryAddress } = require("./customer-address");
-const olapCube = require("./olap-cube");
 
 const freeDelivery = 3500;
 const deliveryFee = 120;
@@ -908,97 +907,6 @@ async function loadOrderReceipt(database, orderId) {
   };
 }
 
-async function refreshOlapData(pool, actorId) {
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
-    await connection.execute(
-      `INSERT INTO olap_dim_product (source_product_id,product_name,category,current_price,active)
-       SELECT id,name,category,price,active FROM products WHERE 1=1
-       ON CONFLICT (source_product_id) DO UPDATE SET product_name=EXCLUDED.product_name,category=EXCLUDED.category,current_price=EXCLUDED.current_price,active=EXCLUDED.active`
-    );
-    await connection.execute(
-      `INSERT INTO olap_dim_seller (source_seller_id,seller_name,account_type,active)
-       SELECT id,full_name,account_type,active FROM users WHERE account_type IN ('owner','seller') AND 1=1
-       ON CONFLICT (source_seller_id) DO UPDATE SET seller_name=EXCLUDED.seller_name,account_type=EXCLUDED.account_type,active=EXCLUDED.active`
-    );
-    await connection.execute(
-      `INSERT INTO olap_dim_date (date_key,calendar_date,calendar_year,calendar_quarter,month_number,month_name,day_number,weekday_number,weekday_name)
-       SELECT DISTINCT CAST(to_char(o.created_at,'YYYYMMDD') AS INTEGER),DATE(o.created_at),CAST(EXTRACT(YEAR FROM o.created_at) AS INTEGER),CAST(EXTRACT(QUARTER FROM o.created_at) AS INTEGER),
-         CAST(EXTRACT(MONTH FROM o.created_at) AS INTEGER),trim(to_char(o.created_at,'FMMonth')),CAST(EXTRACT(DAY FROM o.created_at) AS INTEGER),CAST(EXTRACT(DOW FROM o.created_at)+1 AS INTEGER),trim(to_char(o.created_at,'FMDay'))
-       FROM orders o WHERE 1=1
-       ON CONFLICT (date_key) DO UPDATE SET calendar_year=EXCLUDED.calendar_year,calendar_quarter=EXCLUDED.calendar_quarter,month_number=EXCLUDED.month_number,
-         month_name=EXCLUDED.month_name,day_number=EXCLUDED.day_number,weekday_number=EXCLUDED.weekday_number,weekday_name=EXCLUDED.weekday_name`
-    );
-    await connection.execute(
-      `INSERT INTO olap_fact_sales
-         (order_item_id,order_id,date_key,product_key,seller_key,order_status,payment_method,ordered_at,quantity,unit_price,line_value,source_updated_at)
-       SELECT oi.id,o.id,d.date_key,p.product_key,s.seller_key,o.status,o.payment_method,o.created_at,oi.quantity,oi.unit_price,
-         oi.unit_price*oi.quantity,o.updated_at
-       FROM orders o JOIN order_items oi ON oi.order_id=o.id
-       JOIN olap_dim_date d ON d.calendar_date=DATE(o.created_at)
-       JOIN olap_dim_product p ON p.source_product_id=oi.product_id
-       JOIN olap_dim_seller s ON s.source_seller_id=oi.seller_id
-       WHERE o.payment_status IN ('paid','due_on_delivery') AND o.id NOT LIKE 'JH-TEST-%'
-       ON CONFLICT (order_item_id) DO UPDATE SET order_id=EXCLUDED.order_id,date_key=EXCLUDED.date_key,product_key=EXCLUDED.product_key,seller_key=EXCLUDED.seller_key,
-         order_status=EXCLUDED.order_status,payment_method=EXCLUDED.payment_method,ordered_at=EXCLUDED.ordered_at,
-         quantity=EXCLUDED.quantity,unit_price=EXCLUDED.unit_price,line_value=EXCLUDED.line_value,source_updated_at=EXCLUDED.source_updated_at`
-    );
-    const [[countRow]] = await connection.execute("SELECT COUNT(*) factRowCount FROM olap_fact_sales");
-    const [run] = await connection.execute("INSERT INTO olap_refresh_runs (actor_user_id,fact_row_count) VALUES (?,?)", [actorId, Number(countRow.factRowCount)]);
-    await activity(connection, actorId, "olap.refreshed", `${Number(countRow.factRowCount)} order lines synchronized`);
-    await connection.commit();
-    const [[runRow]] = await connection.execute("SELECT created_at refreshedAt FROM olap_refresh_runs WHERE id=? LIMIT 1", [run.insertId]);
-    return { ok: true, factRowCount: Number(countRow.factRowCount), refreshedAt: runRow?.refreshedAt || new Date() };
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally { connection.release(); }
-}
-
-function validOlapDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const dateValue = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(dateValue.getTime()) && dateValue.toISOString().slice(0, 10) === value;
-}
-
-async function olapSummary(pool, url) {
-  const transactionScope = transactionScopeFromUrl(url);
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
-  const defaultFrom = new Date(Date.now() - 29 * 86400000).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
-  const from = url.searchParams.get("from") || defaultFrom;
-  const to = url.searchParams.get("to") || today;
-  const groupBy = url.searchParams.get("groupBy") || "month";
-  if (!validOlapDate(from) || !validOlapDate(to) || from > to) throw Object.assign(new Error("Choose a valid report date range."), { statusCode: 400 });
-  const localDate = "(o.created_at AT TIME ZONE 'Asia/Manila')::date";
-  const groupExpressions = {
-    day: "to_char(" + localDate + ",'YYYY-MM-DD')",
-    month: "to_char(" + localDate + ",'YYYY-MM')",
-    category: "COALESCE(NULLIF(p.category,''),'Uncategorized')",
-    product: "p.name",
-    seller: "s.full_name",
-    status: "REPLACE(o.status,'_',' ')"
-  };
-  const groupKeys = { day: "groupLabel", month: "groupLabel", category: "groupLabel", product: "p.id,p.name", seller: "s.id,s.full_name", status: "o.status,groupLabel" };
-  if (!Object.prototype.hasOwnProperty.call(groupExpressions, groupBy)) throw Object.assign(new Error("Choose a supported report grouping."), { statusCode: 400 });
-  const source = "FROM orders o JOIN order_items f ON f.order_id=o.id JOIN products p ON p.id=f.product_id JOIN users s ON s.id=f.seller_id";
-  const filter = localDate + " BETWEEN ? AND ? AND o.payment_status IN ('paid','due_on_delivery') AND " + transactionCondition(transactionScope);
-  const measures = "COUNT(DISTINCT CASE WHEN o.status<>'cancelled' THEN o.id END) activeOrders, COUNT(DISTINCT CASE WHEN o.status='cancelled' THEN o.id END) cancelledOrders, COALESCE(SUM(CASE WHEN o.status<>'cancelled' THEN f.quantity ELSE 0 END),0) units, COALESCE(SUM(CASE WHEN o.status<>'cancelled' THEN f.unit_price*f.quantity ELSE 0 END),0) grossItemValue";
-  const [totalsRows] = await pool.execute("SELECT " + measures + " " + source + " WHERE " + filter, [from, to]);
-  const groupOrder = groupBy === "day" || groupBy === "month" ? "groupLabel ASC" : "grossItemValue DESC,groupLabel ASC";
-  const [rows] = await pool.execute("SELECT " + groupExpressions[groupBy] + " groupLabel," + measures + " " + source + " WHERE " + filter + " GROUP BY " + groupKeys[groupBy] + " ORDER BY " + groupOrder + " LIMIT 200", [from, to]);
-  const total = totalsRows[0] || {};
-  return {
-    from, to, groupBy, transactionScope, live: true, generatedAt: new Date().toISOString(),
-    totals: { activeOrders: Number(total.activeOrders || 0), cancelledOrders: Number(total.cancelledOrders || 0), units: Number(total.units || 0), grossItemValue: Number(total.grossItemValue || 0) },
-    rows: rows.map((row) => ({ ...row, activeOrders: Number(row.activeOrders), cancelledOrders: Number(row.cancelledOrders), units: Number(row.units), grossItemValue: Number(row.grossItemValue) })),
-    lastRefresh: null,
-    measureNote: transactionScope === "demo"
-      ? "Demo transactions only. No real payment was collected. Item value excludes delivery fees and cancellations."
-      : "Live and cash-on-delivery transactions only. Test payments are excluded. COD is due on delivery; online payments count after confirmation."
-  };
-}
-
 async function dispatchApi(request, response, url, pool) {
   const route = url.pathname;
   const method = request.method;
@@ -1550,15 +1458,6 @@ async function dispatchApi(request, response, url, pool) {
     await pool.execute("INSERT INTO product_images (id,mime,data,size,uploaded_by) VALUES (?,?,?,?,?)", [id, mime, buffer, buffer.length, user.id]);
     return json(response, 201, { ok: true, path: `/api/uploads/${id}` });
   }
-  if (method === "POST" && route === "/api/olap/refresh") {
-    if (user.account_type !== "owner") return fail(response, 403, "Owner access is required for OLAP analytics.", "forbidden");
-    return json(response, 200, await refreshOlapData(pool, user.id));
-  }
-  if (method === "GET" && route === "/api/olap/summary") {
-    if (user.account_type !== "owner") return fail(response, 403, "Owner access is required for OLAP analytics.", "forbidden");
-    try { return json(response, 200, await olapSummary(pool, url)); }
-    catch (error) { if (error.statusCode) return fail(response, error.statusCode, error.message, "invalid_olap_filter"); throw error; }
-  }
   if (method === "GET" && route === "/api/admin/search") return json(response, 200, await searchAdminData(pool, user, url.searchParams.get("q")));
   if (method === "GET" && route === "/api/dashboard/changes") return json(response, 200, { version: await dashboardDataVersion(pool) });
   if (method === "GET" && route === "/api/dashboard/period") {
@@ -1567,15 +1466,6 @@ async function dispatchApi(request, response, url, pool) {
     if (!DASHBOARD_PERIODS.some(item => item.key === period)) return fail(response, 400, "Choose Today, Week or Month.", "invalid_period");
     const ownerDashboard = await loadOwnerDashboardData(pool, period);
     return json(response, 200, { ownerDashboard, generatedAt: new Date().toISOString() });
-  }
-  if (method === "GET" && route === "/api/olap/cube") {
-    if (user.account_type !== "owner") return fail(response, 403, "Owner access is required for OLAP analytics.", "forbidden");
-    try {
-      return json(response, 200, await olapCube.handleCubeRequest(pool, url), { "Cache-Control": "private, max-age=5, stale-while-revalidate=15" });
-    } catch (error) {
-      if (error.statusCode) return fail(response, error.statusCode, error.message, "invalid_olap_cube_request");
-      throw error;
-    }
   }
   if (method === "GET" && route === "/api/dashboard") return json(response, 200, await dashboard(pool, user, "all", url.searchParams.get("period") || "today"));
   if (method === "GET" && route === "/api/orders") return json(response, 200, { orders: await scopedOrderRows(pool, user, 100, "all") });
