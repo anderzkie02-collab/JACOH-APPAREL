@@ -1492,7 +1492,7 @@
       formField("customerSearch", "SEARCH NAME OR EMAIL", { type: "search", required: false, placeholder: "Search name or email" }) +
       selectField("customerStatus", "STATUS", [{ value: "", label: "All statuses" }, ...statuses], "", false) +
       selectField("customerType", "TYPE", [{ value: "", label: "All types" }, ...types], "", false) +
-      '</div><div id="customer-directory"><div class="table-scroll"><table><thead><tr><th>NAME</th><th>EMAIL / PHONE</th><th>LOCATION</th><th>ORDERS</th><th>TOTAL SPENT</th><th>LAST ORDER</th><th>TYPE</th><th>STATUS</th><th>VIEW</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '</div><div id="customer-directory"><div class="table-scroll"><table><thead><tr><th>NAME</th><th>EMAIL / PHONE</th><th>LOCATION</th><th>COMPLETED</th><th>TOTAL SPENT</th><th>LAST PURCHASE</th><th>TYPE</th><th>STATUS</th><th>VIEW</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<p class="customer-search-empty" data-customer-directory-empty hidden>No customers match the selected search and filters.</p></div>' +
       '<div data-customer-profile-slot hidden></div>' +
       '<div class="panel-footnote">COMPLETED ORDERS · ' + customers.length + ' CUSTOMER RECORDS</div></section>';
