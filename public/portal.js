@@ -71,7 +71,7 @@
   }
 
   const workspaceTargets = {
-    overview: ["#owner-dashboard", "#staff-dashboard"],
+    overview: ["#owner-dashboard", "#staff-dashboard", "#analytics"],
     products: ["#product-catalog"],
     inventory: ["#inventory"],
     sales: ["#sales"],
@@ -83,7 +83,6 @@
     inquiries: ["#inquiries"],
     activity: ["#activity"],
     reports: ["#reports"],
-    analytics: ["#analytics"],
   };
   const workspaceDescriptions = {
     inventory: "Review stock on hand and receive inventory.",
@@ -97,7 +96,6 @@
     inquiries: "Review customer messages and save a response.",
     activity: "Review the Owner audit trail.",
     reports: "Review completed sales, gross profit, inventory health and staff performance.",
-    analytics: "Explore current transaction totals by date, product, category and seller. The selected Live or Demo view applies.",
   };
   function imageDropField(value) {
     return `<div class="image-drop" data-image-drop><span class="image-drop-label">PRODUCT IMAGE</span>
@@ -1097,7 +1095,7 @@
     else activityRequestSequence++;
     if (denied) notify("Access denied", "workspace-message");
     if (panelId === "reports" && root.dataset.workspaceRole === "owner") void loadOwnerReport();
-    if (panelId === "analytics" && root.dataset.workspaceRole === "owner" && root.dataset.olapInitialized !== "true") {
+    if (panelId === "overview" && root.dataset.workspaceRole === "owner" && root.dataset.olapInitialized !== "true") {
       root.dataset.olapInitialized = "true";
       void loadOlap(true);
     }
