@@ -304,6 +304,7 @@ async function scopedOrderRows(pool, user, limit = 5000, transactionScope = null
 }
 
 
+const REPORT_PERIOD_OPTIONS = [{ value: "month", label: "Month" }, { value: "year", label: "Year" }];
 const REPORT_BREAKDOWNS = [
   { value: "date", label: "Date" }, { value: "product", label: "Product" },
   { value: "category", label: "Category" }, { value: "payment_method", label: "Payment method" },
@@ -339,7 +340,40 @@ function reportDateInput(value, fallback, label) {
   if (!isValidReportDate(result)) throw Object.assign(new Error("Enter a valid " + label + " date."), { statusCode: 400 });
   return result;
 }
-async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown) {
+async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
+  const period = String(rawPeriod || "month");
+  if (!["month", "year"].includes(period)) throw Object.assign(new Error("Choose Month or Year for the report."), { statusCode: 400 });
+  const [dateRows] = await pool.execute(
+    "SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today," +
+    "COALESCE((SELECT MIN((created_at AT TIME ZONE 'Asia/Manila')::date)::text FROM public.jacoh_completed_sale_lines)," +
+    "(now() AT TIME ZONE 'Asia/Manila')::date::text) earliest_date"
+  );
+  const today = String(dateRows[0]?.today || "");
+  const earliest = String(dateRows[0]?.earliest_date || today).slice(0, 10);
+  const currentMonth = today.slice(0, 7);
+  const currentYear = Number(today.slice(0, 4));
+  const firstYear = Math.min(currentYear, Number(earliest.slice(0, 4)) || currentYear);
+  const yearOptions = Array.from({ length: currentYear - firstYear + 1 }, (_, index) => String(firstYear + index));
+  const value = String(rawValue || (period === "month" ? currentMonth : currentYear));
+  let from;
+  let to;
+  if (period === "month") {
+    if (!/^\d{4}-\d{2}$/.test(value)) throw Object.assign(new Error("Choose a valid report month."), { statusCode: 400 });
+    const [year, month] = value.split("-").map(Number);
+    if (month < 1 || month > 12 || value > currentMonth) throw Object.assign(new Error("Choose a month through the current month."), { statusCode: 400 });
+    from = value + "-01";
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    to = value === currentMonth ? today : value + "-" + String(lastDay).padStart(2, "0");
+  } else {
+    if (!/^\d{4}$/.test(value)) throw Object.assign(new Error("Choose a valid report year."), { statusCode: 400 });
+    const year = Number(value);
+    if (year < firstYear || year > currentYear) throw Object.assign(new Error("Choose a year with available data through the current year."), { statusCode: 400 });
+    from = value + "-01-01";
+    to = year === currentYear ? today : value + "-12-31";
+  }
+  return { period, value, from, to, yearOptions, currentMonth, currentYear };
+}
+async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period = "month") {
   const [dateRows] = await pool.execute("SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today,date_trunc('month',now() AT TIME ZONE 'Asia/Manila')::date::text month_start");
   const from = reportDateInput(rawFrom, String(dateRows[0].month_start).slice(0, 10), "from");
   const to = reportDateInput(rawTo, String(dateRows[0].today).slice(0, 10), "to");
@@ -354,7 +388,13 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown) {
     "FROM completed_sales" + dateWhere,
     [from, to]
   );
-  const group = REPORT_GROUP_EXPRESSIONS[breakdown.value];
+  const group = breakdown.value === "date" && period === "year"
+    ? {
+      key: "to_char(date_trunc('month',created_at AT TIME ZONE 'Asia/Manila'),'YYYY-MM')",
+      label: "to_char(date_trunc('month',created_at AT TIME ZONE 'Asia/Manila'),'Mon YYYY')",
+      group: "date_trunc('month',created_at AT TIME ZONE 'Asia/Manila')"
+    }
+    : REPORT_GROUP_EXPRESSIONS[breakdown.value];
   const [rawBreakdownRows] = await pool.execute(
     salesCte + " SELECT " + group.key + " AS group_key," + group.label + " AS group_label," +
     "COALESCE(SUM(units_sold),0)::bigint units_sold,COALESCE(SUM(revenue),0)::numeric revenue," +
@@ -394,14 +434,14 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown) {
   }, { totalUnits: 0, lowStockCount: 0, outOfStockCount: 0 });
   const summary = summaryRows[0] || {};
   return {
-    from, to, breakdown: breakdown.value, breakdownLabel: breakdown.label,
+    from, to, breakdown: breakdown.value, breakdownLabel: breakdown.value === "date" && period === "year" ? "Month" : breakdown.label,
     breakdownOptions: REPORT_BREAKDOWNS,
     metrics: {
       revenue: Number(summary.revenue || 0), grossProfit: Number(summary.gross_profit || 0),
       completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0)
     },
     breakdownRows,
-    chartRows: breakdown.value === "date" ? breakdownRows.slice(-14) : breakdownRows.slice(0, 10),
+    chartRows: breakdown.value === "date" ? breakdownRows.slice(0, 31) : breakdownRows.slice(0, 10),
     topPerformers: topRows.map(row => ({
       productId: row.product_id, productName: row.product_name,
       unitsSold: Number(row.units_sold), revenue: Number(row.revenue)
@@ -434,34 +474,19 @@ async function dashboardDataVersion(pool) {
   return String(row?.version || "[]");
 }
 
-async function loadOwnerDashboardData(pool, selectedPeriod, rawFrom = "", rawTo = "") {
-  const period = ["monthly","yearly","custom"].includes(selectedPeriod) ? selectedPeriod : "monthly";
+async function loadOwnerDashboardData(pool, selectedPeriod) {
+  const period = ["today", "week", "month"].includes(selectedPeriod) ? selectedPeriod : "today";
   const [clockRows] = await pool.execute(
     "SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today," +
-    "date_trunc('year',now() AT TIME ZONE 'Asia/Manila')::date::text year_start," +
-    "(SELECT MIN((created_at AT TIME ZONE 'Asia/Manila')::date)::text FROM public.jacoh_completed_sale_lines) earliest_date"
+    "date_trunc('week',now() AT TIME ZONE 'Asia/Manila')::date::text week_start," +
+    "date_trunc('month',now() AT TIME ZONE 'Asia/Manila')::date::text month_start"
   );
   const today = String(clockRows[0]?.today || "");
-  const yearStart = String(clockRows[0]?.year_start || today.slice(0,4) + "-01-01");
-  const earliest = String(clockRows[0]?.earliest_date || yearStart).slice(0,10);
-  const validDate = value => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) return false;
-    const [year,month,day] = String(value).split("-").map(Number);
-    const parsed = new Date(Date.UTC(year,month-1,day));
-    return parsed.getUTCFullYear()===year && parsed.getUTCMonth()===month-1 && parsed.getUTCDate()===day;
-  };
-  let from = period === "yearly" ? earliest : yearStart;
-  let to = today;
-  if (period === "custom") {
-    from = String(rawFrom || "");
-    to = String(rawTo || "");
-    if (!validDate(from) || !validDate(to)) throw Object.assign(new Error("Choose valid From and To dates."), { statusCode: 400 });
-  }
-  if (!validDate(from) || !validDate(to) || from > to || to > today) {
-    throw Object.assign(new Error("Choose a date range from the first date through today."), { statusCode: 400 });
-  }
-  const dayCount = Math.floor((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86400000) + 1;
-  const granularity = period === "yearly" ? "year" : period === "monthly" ? "month" : dayCount <= 31 ? "day" : dayCount <= 730 ? "month" : "year";
+  const weekStart = String(clockRows[0]?.week_start || today);
+  const monthStart = String(clockRows[0]?.month_start || today);
+  const from = period === "today" ? today : period === "week" ? weekStart : monthStart;
+  const to = today;
+  const granularity = "day";
   const salesCte = completedSalesCteSql();
   const startTime = "(?::date::timestamp AT TIME ZONE 'Asia/Manila')";
   const endTime = "((?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
@@ -471,30 +496,12 @@ async function loadOwnerDashboardData(pool, selectedPeriod, rawFrom = "", rawTo 
   const todayQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
     "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
-  let chartQuery;
-  let chartParams;
-  if (granularity === "day") {
-    chartQuery = salesCte + ", calendar AS (SELECT generate_series(?::date,?::date,INTERVAL '1 day')::date sales_date) " +
-      "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
-      "LEFT JOIN completed_sales s ON s.created_at >= (calendar.sales_date::timestamp AT TIME ZONE 'Asia/Manila') " +
-      "AND s.created_at < ((calendar.sales_date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila') " +
-      "GROUP BY calendar.sales_date ORDER BY calendar.sales_date";
-    chartParams = [from,to];
-  } else if (granularity === "month") {
-    chartQuery = salesCte + ", calendar AS (SELECT generate_series(date_trunc('month',?::date)::date,date_trunc('month',?::date)::date,INTERVAL '1 month')::date sales_date) " +
-      "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
-      "LEFT JOIN completed_sales s ON s.created_at >= (GREATEST(calendar.sales_date,?::date)::timestamp AT TIME ZONE 'Asia/Manila') " +
-      "AND s.created_at < ((LEAST((calendar.sales_date + INTERVAL '1 month')::date,?::date + 1))::timestamp AT TIME ZONE 'Asia/Manila') " +
-      "GROUP BY calendar.sales_date ORDER BY calendar.sales_date";
-    chartParams = [from,to,from,to];
-  } else {
-    chartQuery = salesCte + ", calendar AS (SELECT generate_series(date_trunc('year',?::date)::date,date_trunc('year',?::date)::date,INTERVAL '1 year')::date sales_date) " +
-      "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
-      "LEFT JOIN completed_sales s ON s.created_at >= (GREATEST(calendar.sales_date,?::date)::timestamp AT TIME ZONE 'Asia/Manila') " +
-      "AND s.created_at < ((LEAST((calendar.sales_date + INTERVAL '1 year')::date,?::date + 1))::timestamp AT TIME ZONE 'Asia/Manila') " +
-      "GROUP BY calendar.sales_date ORDER BY calendar.sales_date";
-    chartParams = [from,to,from,to];
-  }
+  const chartQuery = salesCte + ", calendar AS (SELECT generate_series(?::date,?::date,INTERVAL '1 day')::date sales_date) " +
+    "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
+    "LEFT JOIN completed_sales s ON s.created_at >= (calendar.sales_date::timestamp AT TIME ZONE 'Asia/Manila') " +
+    "AND s.created_at < ((calendar.sales_date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila') " +
+    "GROUP BY calendar.sales_date ORDER BY calendar.sales_date";
+  const chartParams = [from, to];
   const categoryQuery = salesCte + " SELECT category,COALESCE(SUM(units_sold),0)::bigint units_sold FROM completed_sale_lines " +
     "WHERE created_at>=" + startTime + " AND created_at<" + endTime + " GROUP BY category ORDER BY units_sold DESC,category";
   const productQuery = salesCte + " SELECT product_id,product_name name,COALESCE(SUM(units_sold),0)::bigint units_sold FROM completed_sale_lines " +
@@ -530,18 +537,15 @@ async function loadOwnerDashboardData(pool, selectedPeriod, rawFrom = "", rawTo 
   const chartRowsMapped = chartRows.map(row => {
     const day = compactDate(row.sales_date);
     const date = new Date(day + "T00:00:00Z");
-    const label = granularity === "year" ? new Intl.DateTimeFormat("en",{year:"numeric",timeZone:"UTC"}).format(date)
-      : granularity === "month" ? new Intl.DateTimeFormat("en",{month:"short",timeZone:"UTC"}).format(date)
+    const label = period === "today" ? "Today"
+      : period === "week" ? new Intl.DateTimeFormat("en",{weekday:"short",timeZone:"UTC"}).format(date)
       : new Intl.DateTimeFormat("en",{day:"numeric",timeZone:"UTC"}).format(date);
     return {day,label,revenue:Number(row.revenue || 0)};
   });
-  const rangeLabel = value => new Intl.DateTimeFormat("en-PH",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(value+"T00:00:00Z"));
-  const periodLabel = period === "custom" ? rangeLabel(from) + " – " + rangeLabel(to)
-    : period === "yearly" ? earliest.slice(0,4) + "–" + today.slice(0,4)
-    : today.slice(0,4) + " · MONTHLY";
+  const periodLabel = period === "today" ? "Today" : period === "week" ? "This week" : "This month";
   return {
     selectedPeriod:period,
-    periodOptions:[{value:"monthly",label:"Monthly"},{value:"yearly",label:"Yearly"}],
+    periodOptions:[{value:"today",label:"Today"},{value:"week",label:"Week"},{value:"month",label:"Month"}],
     dateRange:{from,to},
     periodMetrics:{[period]:selectedMetrics},
     todayMetrics,
@@ -613,7 +617,7 @@ async function loadAdminProfile(pool, user) {
     photoUrl: row.hasPhoto ? "/api/admin/profile/photo" : ""
   };
 }
-async function dashboard(pool, user, transactionScope = "all", requestedPeriod = "monthly", rangeFrom = "", rangeTo = "") {
+async function dashboard(pool, user, transactionScope = "all", requestedPeriod = "today", rangeFrom = "", rangeTo = "") {
   const ownerAccess = sharesStoreData(user); // team-wide operational data
   const access = workspaceAccess(user);
   const privateAccess = access?.role === "owner";
@@ -627,7 +631,7 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     access.profile = profile || access.profile;
     access.passwordPolicy = ADMIN_PASSWORD_POLICY;
   }
-  const selectedDashboardPeriod = privateAccess && ["monthly","yearly","custom"].includes(requestedPeriod) ? requestedPeriod : "monthly";
+  const selectedDashboardPeriod = privateAccess && ["today","week","month"].includes(requestedPeriod) ? requestedPeriod : "today";
   const sellerParam = ownerAccess ? [] : [user.id];
   const salesScope = ownerAccess ? "" : " AND EXISTS (SELECT 1 FROM order_items x WHERE x.order_id=o.id AND x.seller_id=?)";
   const [metricResult, customerResult, inquiryMetricResult] = await Promise.all([
@@ -775,7 +779,8 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     access,
     metrics: { grossSales: Number(metricRows[0].gross_sales), orders: Number(metricRows[0].orders), customers: Number(customerRows[0].customers), inquiries: Number(inquiryRows[0].inquiries) },
     ownerDashboard, staffDashboard,
-    dashboardPeriodOptions: [{value:"monthly",label:"Monthly"},{value:"yearly",label:"Yearly"}],
+    dashboardPeriodOptions: [{value:"today",label:"Today"},{value:"week",label:"Week"},{value:"month",label:"Month"}],
+    reportPeriodOptions: REPORT_PERIOD_OPTIONS,
     reportBreakdowns: REPORT_BREAKDOWNS,
     dashboardAlerts, inventoryAlertCount: dashboardAlerts.length,
     productOptions: productData.PRODUCT_OPTIONS,
@@ -1680,8 +1685,8 @@ async function dispatchApi(request, response, url, pool) {
   if (method === "GET" && route === "/api/dashboard/changes") return json(response, 200, { version: await dashboardDataVersion(pool) });
   if (method === "GET" && route === "/api/dashboard/period") {
     if (roleOf(user) !== "owner") return fail(response, 403, "Owner access is required.", "forbidden");
-    const period = url.searchParams.get("period") || "monthly";
-    if (!["monthly","yearly","custom"].includes(period)) return fail(response, 400, "Choose Monthly, Yearly or a custom date range.", "invalid_period");
+    const period = url.searchParams.get("period") || "today";
+    if (!["today","week","month"].includes(period)) return fail(response, 400, "Choose Today, Week or Month.", "invalid_period");
     const ownerDashboard = await loadOwnerDashboardData(pool, period, url.searchParams.get("from") || "", url.searchParams.get("to") || "");
     return json(response, 200, { ownerDashboard, generatedAt: new Date().toISOString() });
   }
@@ -1694,7 +1699,7 @@ async function dispatchApi(request, response, url, pool) {
       throw error;
     }
   }
-  if (method === "GET" && route === "/api/dashboard") return json(response, 200, await dashboard(pool, user, "all", url.searchParams.get("period") || "monthly",url.searchParams.get("from") || "",url.searchParams.get("to") || ""));
+  if (method === "GET" && route === "/api/dashboard") return json(response, 200, await dashboard(pool, user, "all", url.searchParams.get("period") || "today"));
   if (method === "GET" && route === "/api/orders") {
     const [onlineOrders, settings] = await Promise.all([
       scopedOrderRows(pool, user, 5000, "all"),
@@ -1746,10 +1751,23 @@ async function dispatchApi(request, response, url, pool) {
   if (method === "GET" && route === "/api/inquiries") { const data = await dashboard(pool, user, "all"); return json(response, 200, { inquiries: data.inquiries }); }
   if (method === "GET" && route === "/api/reports") {
     if (roleOf(user) !== "owner") return fail(response, 403, "Owner access is required.", "forbidden");
-    const report = await loadOwnerReportsData(
-      pool, url.searchParams.get("from"), url.searchParams.get("to"), url.searchParams.get("breakdown")
-    );
-    return json(response, 200, report);
+    if (!url.searchParams.has("period") && (url.searchParams.has("from") || url.searchParams.has("to"))) {
+      const report = await loadOwnerReportsData(
+        pool, url.searchParams.get("from"), url.searchParams.get("to"), url.searchParams.get("breakdown")
+      );
+      return json(response, 200, report);
+    }
+    const selection = await resolveOwnerReportPeriod(pool, url.searchParams.get("period"), url.searchParams.get("value"));
+    const report = await loadOwnerReportsData(pool, selection.from, selection.to, url.searchParams.get("breakdown"), selection.period);
+    return json(response, 200, {
+      ...report,
+      period: selection.period,
+      periodValue: selection.value,
+      yearOptions: selection.yearOptions,
+      currentMonth: selection.currentMonth,
+      currentYear: selection.currentYear,
+      periodOptions: REPORT_PERIOD_OPTIONS
+    });
   }
 
   const customerAccountRoute = route.match(/^\/api\/customer-accounts\/(\d+)$/);

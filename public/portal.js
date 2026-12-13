@@ -27,7 +27,7 @@
   let activityRequestSequence = 0;
   let ownerReportData = null;
   let reportRequestSequence = 0;
-  let reportFilters = { from: "", to: "", breakdown: "date" };
+  let reportFilters = { period: "month", value: "", breakdown: "date", yearOptions: [], currentMonth: "", currentYear: "" };
   let pendingWalkInSaleDraft = null;
   let olapCubeMeta = null;
   let olapCubeData = null;
@@ -48,14 +48,11 @@
   let dashboardChangeCheckInFlight = false;
   let dashboardPeriodSequence = 0;
   let workspaceNavigationSequence = 0;
-  let dashboardPeriod = "monthly";
-  let dashboardDateRange = { from: "", to: "" };
+  let dashboardPeriod = "today";
   let globalSearchTimer = 0;
   let globalSearchSequence = 0;
   function dashboardPath() {
-    const params = new URLSearchParams({ period: dashboardPeriod });
-    if (dashboardPeriod === "custom" && dashboardDateRange.from && dashboardDateRange.to) { params.set("from", dashboardDateRange.from); params.set("to", dashboardDateRange.to); }
-    return "/api/dashboard?" + params.toString();
+    return "/api/dashboard?" + new URLSearchParams({ period: dashboardPeriod }).toString();
   }
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const money = (value) => new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 }).format(Number(value) || 0).replace("PHP", "₱").replace(/\s/g, "");
@@ -369,17 +366,26 @@
   function reportsPanelMarkup(data) {
     const current = data || {};
     const breakdownOptions = current.breakdownOptions || dashboardData?.reportBreakdowns || [];
-    const from = current.from || reportFilters.from || "";
-    const to = current.to || reportFilters.to || "";
+    const periodOptions = current.periodOptions || dashboardData?.reportPeriodOptions || [];
+    const period = current.period || reportFilters.period || "month";
+    const periodValue = current.periodValue || reportFilters.value || "";
+    const yearOptions = (current.yearOptions || reportFilters.yearOptions || []).map(year => String(year));
+    const currentMonth = current.currentMonth || reportFilters.currentMonth || "";
+    const currentYear = String(current.currentYear || reportFilters.currentYear || yearOptions[yearOptions.length - 1] || "");
+    const monthValue = period === "month" ? periodValue : currentMonth;
+    const yearValue = period === "year" ? periodValue : currentYear;
     const breakdown = current.breakdown || reportFilters.breakdown || "date";
     const health = current.inventoryHealth || null;
+    const monthControl = formField("reportMonth", "MONTH", { type: "month", value: monthValue, required: true })
+      .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-month-control' + (period === "month" ? "" : " hidden") + '>');
+    const yearControl = selectField("reportYear", "YEAR", yearOptions.map(year => ({ value: year, label: year })), yearValue, true)
+      .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-year-control' + (period === "year" ? "" : " hidden") + '>');
     return '<section class="dashboard-panel sales-panel">' +
       '<div class="panel-heading"><div><div class="eyebrow">OWNER / SALES REPORT</div><h2>Completed sales</h2></div>' +
       '<div><button type="button" class="panel-link" data-action="print-report">PRINT ↗</button> ' +
       '<button type="button" class="panel-link" data-action="download-report">EXPORT CSV ↗</button></div></div>' +
       '<div class="product-catalog-filters">' +
-      formField("reportFrom", "FROM", { type: "date", value: from, required: false }) +
-      formField("reportTo", "TO", { type: "date", value: to, required: false }) +
+      selectField("reportPeriod", "PERIOD", periodOptions, period, true) + monthControl + yearControl +
       selectField("reportBreakdown", "BREAKDOWN", breakdownOptions, breakdown, true) + '</div>' +
       reportMetricCards(current) +
       '<div class="panel-footnote">' + (current.from && current.to ? esc(date(current.from) + " – " + date(current.to)) : "Choose a date range to load the Owner report.") + '</div>' +
@@ -407,19 +413,38 @@
   async function loadOwnerReport() {
     if (dashboardData?.access.role !== "owner" || root.dataset.activeWorkspacePanel !== "reports") return;
     const panel = root.querySelector("#reports");
-    const fromField = panel?.querySelector('[name="reportFrom"]');
-    const toField = panel?.querySelector('[name="reportTo"]');
+    const periodField = panel?.querySelector('[name="reportPeriod"]');
+    const monthField = panel?.querySelector('[name="reportMonth"]');
+    const yearField = panel?.querySelector('[name="reportYear"]');
     const breakdownField = panel?.querySelector('[name="reportBreakdown"]');
-    if (fromField) reportFilters.from = fromField.value;
-    if (toField) reportFilters.to = toField.value;
+    if (periodField) reportFilters.period = periodField.value || "month";
     if (breakdownField) reportFilters.breakdown = breakdownField.value || "date";
+    const monthControl = panel?.querySelector("[data-report-month-control]");
+    const yearControl = panel?.querySelector("[data-report-year-control]");
+    if (monthControl) monthControl.hidden = reportFilters.period !== "month";
+    if (yearControl) yearControl.hidden = reportFilters.period !== "year";
+    const selectedValue = reportFilters.period === "year" ? yearField?.value : monthField?.value;
+    reportFilters.value = selectedValue || (reportFilters.period === "year"
+      ? reportFilters.currentYear || ""
+      : reportFilters.currentMonth || "");
     const sequence = ++reportRequestSequence;
-    const query = new URLSearchParams({ from: reportFilters.from, to: reportFilters.to, breakdown: reportFilters.breakdown });
+    const query = new URLSearchParams({
+      period: reportFilters.period,
+      value: reportFilters.value,
+      breakdown: reportFilters.breakdown
+    });
     try {
       const data = await api.request("/api/reports?" + query.toString());
       if (sequence !== reportRequestSequence) return;
       ownerReportData = data;
-      reportFilters = { from: data.from, to: data.to, breakdown: data.breakdown };
+      reportFilters = {
+        period: data.period,
+        value: data.periodValue,
+        breakdown: data.breakdown,
+        yearOptions: data.yearOptions || [],
+        currentMonth: data.currentMonth || "",
+        currentYear: data.currentYear || ""
+      };
       const currentPanel = root.querySelector("#reports");
       if (currentPanel) currentPanel.innerHTML = reportsPanelMarkup(data);
     } catch (error) {
@@ -1969,12 +1994,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const periods = (owner.periodOptions || []).map(option =>
       '<button type="button" class="period-button ' + (option.value === selected ? "active" : "") + '" data-dashboard-period="' + esc(option.value) + '" aria-pressed="' + (option.value === selected) + '">' + esc(option.label) + '</button>'
     ).join("");
-    const range = owner.dateRange || { from: "", to: "" };
-    const rangeControls = '<div class="dashboard-period-controls"><div class="order-filters" role="group" aria-label="Dashboard sales period">' + periods + '</div>' +
-      '<div class="dashboard-date-range" role="group" aria-label="Custom sales date range">' +
-      '<label class="workspace-form-field"><span>FROM</span><input type="date" name="dashboardRangeFrom" value="' + esc(range.from) + '" /></label>' +
-      '<label class="workspace-form-field"><span>TO</span><input type="date" name="dashboardRangeTo" value="' + esc(range.to) + '" /></label>' +
-      '<button type="button" class="workspace-primary" data-dashboard-range-apply>APPLY RANGE <span>↗</span></button></div></div>';
+    const rangeControls = '<div class="dashboard-period-controls"><div class="order-filters" role="group" aria-label="Dashboard sales period">' + periods + '</div></div>';
     const cards = [
       statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
       statCard("GROSS PROFIT", money(metrics.grossProfit), "Selling price less item cost", "↗"),
@@ -2266,7 +2286,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       };
       dashboardData = data;
       if (data.ownerDashboard?.selectedPeriod) dashboardPeriod = data.ownerDashboard.selectedPeriod;
-      dashboardDateRange = data.ownerDashboard?.dateRange || { from: "", to: "" };
       root.dataset.olapCubeInitialized = "false";
       root.innerHTML = dashboard(data);
       if (state.notificationsOpen) {
@@ -2322,17 +2341,11 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     } finally { dashboardRequests--; }
   }
 
-  async function refreshOwnerDashboardPeriod(period, rangeFrom = "", rangeTo = "") {
-    if (dashboardData?.access.role !== "owner" || !["monthly","yearly","custom"].includes(period)) return;
-    if (period === "custom" && (!rangeFrom || !rangeTo || rangeFrom > rangeTo)) {
-      notify("Choose a valid From and To date.", "workspace-message");
-      return;
-    }
+  async function refreshOwnerDashboardPeriod(period) {
+    if (dashboardData?.access.role !== "owner" || !["today", "week", "month"].includes(period)) return;
     const sequence = ++dashboardPeriodSequence;
     const previousPeriod = dashboardPeriod;
-    const previousRange = { ...dashboardDateRange };
     dashboardPeriod = period;
-    dashboardDateRange = period === "custom" ? { from: rangeFrom, to: rangeTo } : { from: "", to: "" };
     const updateSelection = (value) => root.querySelectorAll("[data-dashboard-period]").forEach((button) => {
       const active = button.dataset.dashboardPeriod === value;
       button.classList.toggle("active", active);
@@ -2343,14 +2356,11 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     if (status) status.textContent = "Updating dashboard…";
     dashboardRequests++;
     try {
-      const params = new URLSearchParams({ period });
-      if (period === "custom") { params.set("from", rangeFrom); params.set("to", rangeTo); }
-      const result = await api.request("/api/dashboard/period?" + params.toString());
+      const result = await api.request("/api/dashboard/period?" + new URLSearchParams({ period }).toString());
       if (sequence !== dashboardPeriodSequence) return;
       dashboardData.ownerDashboard = { ...(dashboardData.ownerDashboard || {}), ...result.ownerDashboard };
       dashboardData.generatedAt = result.generatedAt || dashboardData.generatedAt;
       dashboardPeriod = result.ownerDashboard.selectedPeriod;
-      dashboardDateRange = result.ownerDashboard.dateRange || { from: "", to: "" };
       const panel = root.querySelector("#owner-dashboard");
       if (panel) panel.outerHTML = ownerDashboardMarkup(dashboardData);
       const updatedStatus = root.querySelector("[data-sync-status]");
@@ -2358,7 +2368,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     } catch (error) {
       if (sequence === dashboardPeriodSequence) {
         dashboardPeriod = previousPeriod;
-        dashboardDateRange = previousRange;
         updateSelection(previousPeriod);
         const sync = root.querySelector("[data-sync-status]");
         if (sync) sync.textContent = "Dashboard update failed. Retrying automatically.";
@@ -2580,18 +2589,10 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       root.querySelectorAll("[data-feedback-section]").forEach((section) => { section.hidden = section.dataset.feedbackSection !== selectedTab; });
       return;
     }
-    const rangeApply = event.target.closest("[data-dashboard-range-apply]");
-    if (rangeApply) {
-      if (dashboardData?.access.role !== "owner") return;
-      const from = root.querySelector('[name="dashboardRangeFrom"]')?.value || "";
-      const to = root.querySelector('[name="dashboardRangeTo"]')?.value || "";
-      await refreshOwnerDashboardPeriod("custom", from, to);
-      return;
-    }
     const periodButton = event.target.closest("[data-dashboard-period]");
     if (periodButton) {
       if (dashboardData?.access.role !== "owner") return;
-      const selectedPeriod = periodButton.dataset.dashboardPeriod || "monthly";
+      const selectedPeriod = periodButton.dataset.dashboardPeriod || "today";
       await refreshOwnerDashboardPeriod(selectedPeriod);
       return;
     }
@@ -2781,7 +2782,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     if (event.target.closest("#inventory")) applyInventoryFilters();
     if (event.target.closest("#customers")) applyWorkspaceFilters();
     if (event.target.closest("#sales")) applySalesFilters();
-    if (event.target.matches('[name="reportFrom"],[name="reportTo"],[name="reportBreakdown"]')) void loadOwnerReport();
+    if (event.target.matches('[name="reportPeriod"],[name="reportMonth"],[name="reportYear"],[name="reportBreakdown"]')) void loadOwnerReport();
     const saleForm = event.target.closest('[data-workspace-form="walk-in-sale"]');
     if (saleForm) updateWalkInSaleTotals(saleForm);
     const suspensionType = event.target.closest('[name="suspensionType"]');
