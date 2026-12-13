@@ -108,3 +108,33 @@ test("pivot axis swap preserves levels, pages, and drill filters", () => {
   assert.equal(swapped.drill[0].axis, "columns");
   assert.equal(initial.rows, "time", "the original state remains unchanged");
 });
+
+test("drill-down stops at the deepest hierarchy level", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../public/portal.js"), "utf8");
+  const start = source.indexOf("  function drillCube(axis, dimensionId, levelId, key, label) {");
+  assert.ok(start >= 0, "drillCube exists");
+  const bodyStart = source.indexOf("{", start);
+  let depth = 0;
+  let end = -1;
+  for (let i = bodyStart; i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    else if (source[i] === "}") {
+      depth--;
+      if (depth === 0) { end = i + 1; break; }
+    }
+  }
+  assert.ok(end > bodyStart, "drillCube closes");
+  const state = { rows: "time", columns: "none", rowLevel: "day", columnLevel: "", drill: [], rowPage: 1, columnPage: 1 };
+  let loads = 0;
+  const context = vm.createContext({
+    olapCubeState: state,
+    cubeDimension: () => ({ levels: [{ id: "year" }, { id: "quarter" }, { id: "month" }, { id: "day" }] }),
+    syncCubeControlsFromState() {},
+    loadOlapCube() { loads++; }
+  });
+  const drill = vm.runInContext(source.slice(start, end) + "\ndrillCube", context);
+  drill("rows", "time", "day", "2026-12-12", "2026-12-12");
+  assert.equal(state.rowLevel, "day");
+  assert.equal(state.drill.length, 0);
+  assert.equal(loads, 0);
+});

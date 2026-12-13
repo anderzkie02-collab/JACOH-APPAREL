@@ -867,7 +867,8 @@
     const dimension = cubeDimension(dimensionId);
     const levelIndex = dimension?.levels?.findIndex((item) => item.id === levelId) ?? -1;
     if (levelIndex < 0) return;
-    const nextLevel = dimension.levels[levelIndex + 1]?.id || levelId;
+    const nextLevel = dimension.levels[levelIndex + 1]?.id;
+    if (!nextLevel) return;
     const axisDimension = olapCubeState[axis];
     if (axisDimension !== dimensionId) {
       olapCubeState.drill = olapCubeState.drill.filter((item) => item.axis !== axis);
