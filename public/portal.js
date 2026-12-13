@@ -1928,13 +1928,15 @@ function dashboardSalesChart(values, periodLabel) {
     const rows = values || [];
     if (!rows.length) return '<p class="empty-table">Sales will appear after completed transactions.</p>';
     const max = Math.max(1, ...rows.map(item => Number(item.revenue) || 0));
-    const points = rows.map((item, i) => ({ x: rows.length === 1 ? 400 : 70 + i * 680 / (rows.length - 1), y: 230 - (Number(item.revenue) || 0) / max * 190, item }));
+    const slotWidth = 680 / rows.length;
+    const barWidth = Math.min(64, slotWidth * 0.7);
+    const points = rows.map((item, i) => ({ x: 70 + (i + 0.5) * slotWidth, y: 230 - Math.max(0, Number(item.revenue) || 0) / max * 190, item }));
     const grid = Array.from({length:5}, (_,i) => {
       const y = 230 - i * 47.5;
       return '<line x1="70" x2="750" y1="'+y+'" y2="'+y+'" stroke="currentColor" opacity=".12"/><text x="60" y="'+(y+4)+'" text-anchor="end">'+esc(new Intl.NumberFormat("en-PH",{notation:"compact"}).format(max*i/4))+'</text>';
     }).join("");
-    const marks = points.map((point,i) => '<circle cx="'+point.x+'" cy="'+point.y+'" r="4"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></circle>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/6)) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(String(point.item.day).slice(5,10))+'</text>' : '')).join("");
-    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>Sales over time — PHP</title>'+grid+'<polyline points="'+points.map(point=>point.x+','+point.y).join(' ')+'" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>'+marks+'</svg>';
+    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/6)) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(String(point.item.day).slice(5,10))+'</text>' : '')).join("");
+    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>Sales over time — vertical bars, PHP</title>'+grid+marks+'</svg>';
   }
 
   function dashboardCategoryChart(values) {
