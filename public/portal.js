@@ -1489,6 +1489,7 @@
     const types = Array.isArray(filterOptions.types) ? filterOptions.types : [];
     const rows = customerDirectoryRows(customers);
     return '<section class="dashboard-panel table-panel module-panel" id="customers">' +
+      '<div data-customer-directory-overview>' +
       '<div class="panel-heading panel-heading-table"><div><div class="eyebrow">CUSTOMER DIRECTORY</div><h2>CUSTOMER</h2></div><button class="panel-link" type="button" data-action="add-walk-in-customer">ADD WALK-IN CUSTOMER ↗</button></div>' +
       '<div class="product-catalog-filters">' +
       formField("customerSearch", "SEARCH NAME OR EMAIL", { type: "search", required: false, placeholder: "Search name or email" }) +
@@ -1496,8 +1497,8 @@
       selectField("customerType", "TYPE", [{ value: "", label: "All types" }, ...types], "", false) +
       '</div><div id="customer-directory"><div class="table-scroll"><table><thead><tr><th>NAME</th><th>EMAIL / PHONE</th><th>LOCATION</th><th>COMPLETED</th><th>TOTAL SPENT</th><th>LAST PURCHASE</th><th>TYPE</th><th>STATUS</th><th>VIEW</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<p class="customer-search-empty" data-customer-directory-empty hidden>No customers match the selected search and filters.</p></div>' +
-      '<div data-customer-profile-slot hidden></div>' +
-      '<div class="panel-footnote">COMPLETED ORDERS · ' + customers.length + ' CUSTOMER RECORDS</div></section>';
+      '<div class="panel-footnote">COMPLETED ORDERS · ' + customers.length + ' CUSTOMER RECORDS</div>' +
+      '</div><div data-customer-profile-slot hidden></div></section>';
   }
   function customerProfilePanel(profile) {
     const accountSection = profile.account
@@ -1536,12 +1537,12 @@
   }
   async function openCustomerProfile(key) {
     const slot = root.querySelector("[data-customer-profile-slot]");
-    const directory = root.querySelector("#customer-directory");
-    if (!slot || !directory) return;
+    const overview = root.querySelector("[data-customer-directory-overview]");
+    if (!slot || !overview) return;
     slot.hidden = false;
     slot.dataset.customerKey = key;
     slot.innerHTML = '<section class="customer-access-panel"><p>Loading customer profile…</p></section>';
-    directory.hidden = true;
+    overview.hidden = true;
     try {
       const profile = await api.request("/api/customers/" + encodeURIComponent(key));
       if (slot.dataset.customerKey !== key) return;
@@ -1549,7 +1550,7 @@
     } catch (error) {
       slot.hidden = true;
       delete slot.dataset.customerKey;
-      directory.hidden = false;
+      overview.hidden = false;
       throw error;
     }
   }
@@ -2668,9 +2669,9 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       if (action === "view-customer") { await openCustomerProfile(button.dataset.id); return; }
       if (action === "back-customer-directory") {
         const slot = root.querySelector("[data-customer-profile-slot]");
-        const directory = root.querySelector("#customer-directory");
+        const overview = root.querySelector("[data-customer-directory-overview]");
         if (slot) { slot.hidden = true; slot.innerHTML = ""; delete slot.dataset.customerKey; }
-        if (directory) directory.hidden = false;
+        if (overview) overview.hidden = false;
         return;
       }
       if (action === "copy-credentials") {
