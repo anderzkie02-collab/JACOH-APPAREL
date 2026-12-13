@@ -1249,9 +1249,8 @@
     return customers.map(item => {
       const hasAccount = item.userId !== null && item.userId !== undefined;
       const statusClass = item.statusValue === "active" ? "status-done" : "status-new";
-      const statusCell = hasAccount
-        ? '<span class="status-pill ' + statusClass + '">' + esc(item.statusLabel) + '</span>'
-        : '—';
+      const statusCell = '<span class="status-pill' + (hasAccount ? ' ' + statusClass : '') + '">' +
+        esc(hasAccount ? item.statusLabel : '-') + '</span>';
       const typeClass = item.type === "walk_in" ? "status-processing" : "status-ready";
       const search = [item.name,item.email,item.phone].join(" ");
       return '<tr data-customer-directory-row data-key="' + esc(item.key) + '" data-customer-status="' + esc(hasAccount ? item.statusValue : "") + '" data-customer-type="' + esc(item.type) + '" data-search-row="' + esc(search) + '">' +
@@ -1513,9 +1512,9 @@
       ? '<div class="customer-access-panel"><div class="customer-access-heading"><div><div class="eyebrow">PURCHASE HISTORY</div><h3>WALK-IN SALES</h3></div></div><div class="table-scroll"><table><thead><tr><th>SALE</th><th>DATE</th><th>ITEMS</th><th>TOTAL</th></tr></thead><tbody>' + walkInRows + '</tbody></table></div></div>'
       : '<div class="customer-access-panel"><div class="customer-access-heading"><div><div class="eyebrow">PURCHASE HISTORY</div><h3>ONLINE ORDERS</h3></div></div><div class="table-scroll"><table><thead><tr><th>ORDER</th><th>DATE</th><th>ITEMS</th><th>PAYMENT</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>' + orderRows + '</tbody></table></div></div>';
     const statusClass = profile.statusValue === "active" ? "status-done" : "status-new";
-    const statusField = profile.userId !== null && profile.userId !== undefined
-      ? '<div class="workspace-form-field"><span>STATUS</span><span class="status-pill ' + statusClass + '">' + esc(profile.statusLabel) + '</span></div>'
-      : "";
+    const hasAccount = profile.userId !== null && profile.userId !== undefined;
+    const statusField = '<div class="workspace-form-field"><span>STATUS</span><span class="status-pill' +
+      (hasAccount ? ' ' + statusClass : '') + '">' + esc(hasAccount ? profile.statusLabel : '-') + '</span></div>';
     const completedLabel = profile.type === "walk_in" ? "COMPLETED SALES" : "COMPLETED ORDERS";
     const typeClass = profile.type === "walk_in" ? "status-processing" : "status-ready";
     return '<section class="dashboard-panel table-panel module-panel customer-profile-panel">' +
@@ -1526,6 +1525,7 @@
       '<div class="workspace-form-field workspace-form-field-wide"><span>LOCATION</span><strong>' + esc(profile.location || "—") + '</strong></div>' +
       '<div class="workspace-form-field"><span>TYPE</span><span class="status-pill ' + typeClass + '">' + esc(profile.typeLabel) + '</span></div>' +
       statusField +
+      '<div class="customer-profile-divider" aria-hidden="true"></div>' +
       '<div class="workspace-form-field"><span>' + completedLabel + '</span><strong>' + Number(profile.orderCount) + '</strong></div>' +
       '<div class="workspace-form-field"><span>TOTAL SPENT</span><strong>' + money(profile.lifetimeSpend) + '</strong></div>' +
       '</div>' + accountSection + purchaseHistory +
