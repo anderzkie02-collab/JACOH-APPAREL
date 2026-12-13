@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "organization": {
+    "name": "JACOH Apparel",
+    "scope": "single-organization",
+    "organizationColumn": null,
+    "authorization": "Owner-only admin route"
+  },
+  "fact": {
+    "grain": "One eligible online order item, with a placeholder row for an eligible order that has no item rows.",
+    "reportSource": "Orders and order_items, matching the existing Owner Reports eligibility and order-total measure.",
+    "sourceSql": "SELECT o.id::text AS transaction_id, o.created_at, o.status::text AS status_key, o.payment_status::text AS payment_status_key, COALESCE(NULLIF(o.payment_method, ''), 'Not recorded') AS payment_method, COALESCE(NULLIF(o.courier_name, ''), NULLIF(o.logistics_provider, ''), 'Not recorded') AS courier, COALESCE(o.customer_id::text, 'not-recorded') AS customer_id, COALESCE(NULLIF(rd.customer_name, ''), NULLIF(c.full_name, ''), 'Not recorded') AS customer, COALESCE(NULLIF(rd.delivery_city, ''), NULLIF(c.city, ''), 'Not recorded') AS city, COALESCE(NULLIF(s.full_name, ''), 'Not recorded') AS staff, COALESCE(oi.product_id::text, 'unassigned') AS product_id, COALESCE(NULLIF(p.category, ''), 'Uncategorized') AS category, COALESCE(NULLIF(oi.item_name, ''), 'No line item') AS product_name, COALESCE(NULLIF(oi.selected_size, ''), 'Not recorded') AS size, COALESCE(NULLIF(oi.selected_color, ''), 'Not recorded') AS color, COALESCE(oi.quantity, 0)::bigint AS units_sold, CASE WHEN SUM(COALESCE(oi.unit_price, 0)::numeric * COALESCE(oi.quantity, 0)::numeric) OVER (PARTITION BY o.id) > 0 THEN o.total::numeric * (COALESCE(oi.unit_price, 0)::numeric * COALESCE(oi.quantity, 0)::numeric) / SUM(COALESCE(oi.unit_price, 0)::numeric * COALESCE(oi.quantity, 0)::numeric) OVER (PARTITION BY o.id) WHEN COUNT(oi.id) OVER (PARTITION BY o.id) > 0 THEN o.total::numeric / COUNT(oi.id) OVER (PARTITION BY o.id) ELSE o.total::numeric END AS order_value FROM public.orders o LEFT JOIN public.order_items oi ON oi.order_id = o.id LEFT JOIN public.products p ON p.id = oi.product_id LEFT JOIN public.users s ON s.id = oi.seller_id LEFT JOIN public.customers c ON c.id = o.customer_id LEFT JOIN public.order_receipt_details rd ON rd.order_id = o.id WHERE o.status <> 'cancelled' AND o.payment_status IN ('paid', 'due_on_delivery')",
+    "dateExpression": "(f.created_at AT TIME ZONE 'Asia/Manila')::date",
+    "transactionScope": {
+      "identifier": "f.transaction_id",
+      "testIdPrefix": "JH-TEST-"
+    },
+    "orderValueDefinition": "The Owner Reports order total is allocated across an order's lines in proportion to each line's extended selling price, so the sum across product groups equals the report's SUM(orders.total). If line values are zero, the total is split evenly; orders without lines retain one placeholder line.",
+    "eligibility": "orders.status <> 'cancelled' AND orders.payment_status IN ('paid', 'due_on_delivery')"
+  },
+  "measures": {
+    "orderValue": {
+      "label": "Order value (PHP)",
+      "aggregate": "COALESCE(SUM(f.order_value), 0)",
+      "format": "currency"
+    },
+    "transactions": {
+      "label": "Transactions",
+      "aggregate": "COUNT(DISTINCT f.transaction_id)",
+      "format": "count"
+    },
+    "itemsSold": {
+      "label": "Items sold",
+      "aggregate": "COALESCE(SUM(f.units_sold), 0)",
+      "format": "count"
+    },
+    "customers": {
+      "label": "Customers",
+      "aggregate": "COUNT(DISTINCT f.customer_id)",
+      "format": "count"
+    }
+  },
+  "dimensions": {
+    "time": {
+      "label": "Time",
+      "filterLevel": "year",
+      "levels": [
+        { "id": "year", "label": "Year", "keyExpression": "EXTRACT(YEAR FROM (f.created_at AT TIME ZONE 'Asia/Manila'))::int::text", "labelExpression": "EXTRACT(YEAR FROM (f.created_at AT TIME ZONE 'Asia/Manila'))::int::text", "sortExpression": "EXTRACT(YEAR FROM (f.created_at AT TIME ZONE 'Asia/Manila'))::int" },
+        { "id": "quarter", "label": "Quarter", "keyExpression": "TO_CHAR(f.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-\"Q\"Q')", "labelExpression": "TO_CHAR(f.created_at AT TIME ZONE 'Asia/Manila', 'YYYY \"Q\"Q')", "sortExpression": "TO_CHAR(f.created_at AT TIME ZONE 'Asia/Manila', 'YYYYQ')" },
+        { "id": "month", "label": "Month", "keyExpression": "TO_CHAR(f.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM')", "labelExpression": "TO_CHAR(f.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM')", "sortExpression": "TO_CHAR(f.created_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM')" },
+        { "id": "day", "label": "Day", "keyExpression": "(f.created_at AT TIME ZONE 'Asia/Manila')::date::text", "labelExpression": "(f.created_at AT TIME ZONE 'Asia/Manila')::date::text", "sortExpression": "(f.created_at AT TIME ZONE 'Asia/Manila')::date" }
+      ]
+    },
+    "product": {
+      "label": "Product",
+      "filterLevel": "category",
+      "levels": [
+        { "id": "category", "label": "Category", "keyExpression": "f.category", "labelExpression": "f.category", "sortExpression": "f.category" },
+        { "id": "product", "label": "Product", "keyExpression": "f.product_id", "labelExpression": "f.product_name", "sortExpression": "f.product_name" }
+      ]
+    },
+    "staff": {
+      "label": "Staff",
+      "filterLevel": "staff",
+      "levels": [
+        { "id": "staff", "label": "Staff", "keyExpression": "f.staff", "labelExpression": "f.staff", "sortExpression": "f.staff" }
+      ]
+    },
+    "customer": {
+      "label": "Customer",
+      "filterLevel": "customer",
+      "levels": [
+        { "id": "customer", "label": "Customer", "keyExpression": "f.customer_id", "labelExpression": "f.customer", "sortExpression": "f.customer" }
+      ]
+    },
+    "city": {
+      "label": "City",
+      "filterLevel": "city",
+      "levels": [
+        { "id": "city", "label": "City", "keyExpression": "f.city", "labelExpression": "f.city", "sortExpression": "f.city" }
+      ]
+    },
+    "paymentMethod": {
+      "label": "Payment method",
+      "filterLevel": "paymentMethod",
+      "levels": [
+        { "id": "paymentMethod", "label": "Payment method", "keyExpression": "f.payment_method", "labelExpression": "f.payment_method", "sortExpression": "f.payment_method" }
+      ]
+    },
+    "paymentStatus": {
+      "label": "Payment status",
+      "filterLevel": "paymentStatus",
+      "levels": [
+        { "id": "paymentStatus", "label": "Payment status", "keyExpression": "f.payment_status_key", "labelExpression": "REPLACE(f.payment_status_key, '_', ' ')", "sortExpression": "f.payment_status_key" }
+      ]
+    },
+    "courier": {
+      "label": "Courier",
+      "filterLevel": "courier",
+      "levels": [
+        { "id": "courier", "label": "Courier", "keyExpression": "f.courier", "labelExpression": "f.courier", "sortExpression": "f.courier" }
+      ]
+    },
+    "status": {
+      "label": "Order status",
+      "filterLevel": "status",
+      "levels": [
+        { "id": "status", "label": "Order status", "keyExpression": "f.status_key", "labelExpression": "REPLACE(f.status_key, '_', ' ')", "sortExpression": "f.status_key" }
+      ]
+    },
+    "size": {
+      "label": "Size",
+      "filterLevel": "size",
+      "levels": [
+        { "id": "size", "label": "Size", "keyExpression": "f.size", "labelExpression": "f.size", "sortExpression": "f.size" }
+      ]
+    },
+    "color": {
+      "label": "Color",
+      "filterLevel": "color",
+      "levels": [
+        { "id": "color", "label": "Color", "keyExpression": "f.color", "labelExpression": "f.color", "sortExpression": "f.color" }
+      ]
+    }
+  },
+  "limits": {
+    "rowPageSize": 25,
+    "columnPageSize": 12,
+    "optionLimit": 500,
+    "trendLimit": 400,
+    "breakdownLimit": 20,
+    "heatmapAxisLimit": 3,
+    "maxDiceValuesPerDimension": 150,
+    "maxDrillDepth": 12,
+    "maxPage": 10000,
+    "maxFilterSelections": 150
+  },
+  "unavailable": [
+    { "id": "channel", "label": "Channel", "reason": "The Orders fact contains online orders only and has no channel column." },
+    { "id": "brand", "label": "Brand", "reason": "Products have category and name fields but no dedicated brand column." },
+    { "id": "province", "label": "Province", "reason": "Customer address_details contains a current province value, but each historical order receipt stores only delivery_city; the cube does not infer old order province from a later customer address." },
+    { "id": "discount", "label": "Discount", "reason": "The existing order report uses orders.total; a separate discount fact is not available." },
+    { "id": "grossProfit", "label": "Gross profit", "reason": "Historical cost at the time of sale is not stored on order items; the current product cost is not a reliable historical measure." },
+    { "id": "organization", "label": "Organization", "reason": "The core Orders and Customers tables have no organization or tenant key; this project currently represents one store." }
+  ]
+}
