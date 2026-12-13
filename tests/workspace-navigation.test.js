@@ -36,7 +36,7 @@ function workspace(role) {
     root, location, window, document: { hidden: false },
     history: { pushState(state, title, url) { location.hash = url.slice(url.indexOf("#")); }, replaceState(state, title, url) { location.hash = url.slice(url.indexOf("#")); } },
     dashboardData: { access }, dashboardRequests: 0, dashboardSequence: 0, workspaceNavigationSequence: 0,
-    olapSequence: 0, olapCubeSequence: 0, olapData: null, transactionScope: "live",
+    olapSequence: 0, olapData: null, transactionScope: "live",
     workspaceTargets: Object.fromEntries(access.panels.map(id => [id, []])),
     workspaceDescriptions: {}, dashboardPath: () => "/api/dashboard",
     api: { request: () => new Promise(resolve => requests.push(resolve)) },
