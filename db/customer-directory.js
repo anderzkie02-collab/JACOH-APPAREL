@@ -147,6 +147,9 @@ async function loadCustomerProfile(pool, key, transactionScope) {
   };
   profile.orders = [];
   profile.walkInSales = [];
+  profile.orderCount = 0;
+  profile.lifetimeSpend = 0;
+  profile.lastOrder = null;
   if (profile.customerId != null && profile.type === "registered") {
     const orderQuery = "SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,o.total,o.created_at createdAt," +
       "COALESCE(string_agg(oi.item_name || ' × ' || oi.quantity::text, ', ' ORDER BY oi.item_name),'') items " +
@@ -155,6 +158,10 @@ async function loadCustomerProfile(pool, key, transactionScope) {
       " ORDER BY o.created_at DESC";
     const [orders] = await pool.execute(orderQuery, [profile.customerId]);
     profile.orders = orders.map(order => ({ ...order, total: Number(order.total) }));
+    const completedOrders = profile.orders.filter(order => order.status === "completed");
+    profile.orderCount = completedOrders.length;
+    profile.lifetimeSpend = completedOrders.reduce((total, order) => total + Number(order.total || 0), 0);
+    profile.lastOrder = completedOrders[0]?.createdAt || null;
   }
   if (profile.customerId != null && profile.type === "walk_in") {
     const walkInQuery = "SELECT ws.id,ws.created_at createdAt,ws.total," +
@@ -164,6 +171,9 @@ async function loadCustomerProfile(pool, key, transactionScope) {
       " GROUP BY ws.id,ws.created_at,ws.total ORDER BY ws.created_at DESC";
     const [sales] = await pool.execute(walkInQuery, [profile.customerId]);
     profile.walkInSales = sales.map(sale => ({ ...sale, total: Number(sale.total) }));
+    profile.orderCount = profile.walkInSales.length;
+    profile.lifetimeSpend = profile.walkInSales.reduce((total, sale) => total + Number(sale.total || 0), 0);
+    profile.lastOrder = profile.walkInSales[0]?.createdAt || null;
   }
   return profile;
 }
