@@ -15,11 +15,13 @@ test("legacy Seller accounts are Staff; customers and unknown roles have no admi
   assert.equal(policy.workspaceAccess({ account_type: "admin" }), null);
 });
 test("menus follow the required role-specific order", () => {
-  assert.deepEqual(policy.workspaceAccess(owner).menu.map(p => p.label), ["Dashboard", "Product", "Customer", "Sales", "Orders", "Inventory", "Customer Feedback", "Reports", "Users", "Activity", "Store Settings", "OLAP Analytics"]);
+  assert.deepEqual(policy.workspaceAccess(owner).menu.map(p => p.label), ["Dashboard", "Product", "Customer", "Sales", "Orders", "Inventory", "Customer Feedback", "Reports", "Users", "Activity", "Store Settings"]);
   assert.deepEqual(policy.workspaceAccess(staff).menu.map(p => p.label), ["Dashboard", "Product", "Sales", "Orders", "Inventory"]);
   for (const page of ["customer", "customers", "customer-feedback", "inquiries", "reports", "users", "staff", "activity", "store-settings", "analytics"]) assert.equal(policy.canOpenPanel(staff, page), false, page);
   assert.equal(policy.canOpenPanel(staff, "stock-records"), true);
   assert.equal(policy.panelId("stock-records"), "inventory");
+  assert.equal(policy.canOpenPanel(owner, "analytics"), true);
+  assert.equal(policy.workspaceAccess(owner).aliases.analytics, "overview");
   assert.equal(policy.canOpenPanel(staff, "profile"), true);
 });
 test("real session guard rejects customer sessions from admin APIs", async () => {
@@ -45,6 +47,7 @@ test("Staff direct API writes and private reads are denied before business datab
       if (name === "node:crypto") return crypto;
       if (name === "bcryptjs") return { hashSync: () => "" };
       if (name === "nodemailer" || name === "./paymongo" || name === "./customer-address") return {};
+      if (name === "./olap-cube") return { handleCubeRequest: async () => ({}) };
       if (name === "./security") return securityStub;
       if (name === "../db/admin-access") return policy;
       if (name === "../db/products") return require("../db/products");

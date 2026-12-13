@@ -40,7 +40,7 @@ function workspace(role) {
     workspaceTargets: Object.fromEntries(access.panels.map(id => [id, []])),
     workspaceDescriptions: {}, dashboardPath: () => "/api/dashboard",
     api: { request: () => new Promise(resolve => requests.push(resolve)) },
-    dashboard: () => "", applyProductFilters() {}, applyWorkspaceFilters() {}, closeWorkspaceForm() {}, loadOlap() {},
+    dashboard: () => "", applyProductFilters() {}, applyWorkspaceFilters() {}, closeWorkspaceForm() {}, loadOlap() {}, loadOlapCubeMeta() {},
     notify(message) { ctx.notice = message; }
   };
   vm.createContext(ctx);
