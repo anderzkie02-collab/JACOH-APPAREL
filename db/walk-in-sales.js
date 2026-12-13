@@ -1,6 +1,6 @@
 const { writeActivity } = require("./activity");
 const crypto = require("node:crypto");
-const { PAYMENT_KEYS, readStoreSettings } = require("./store-settings");
+const { readStoreSettings } = require("./store-settings");
 const { roleOf } = require("./admin-access");
 const { adjustVariantStock } = require("./products");
 
@@ -30,8 +30,7 @@ function wholeNumber(value, label, minimum, maximum) {
   return number;
 }
 function paymentOptions(settings) {
-  return PAYMENT_KEYS.filter((key) => settings.payments?.[key] === true)
-    .map((value) => ({ value, label: PAYMENT_LABELS[value] }));
+  return settings.payments?.cash === true ? [{ value: "cash", label: PAYMENT_LABELS.cash }] : [];
 }
 function parseItems(value) {
   if (Array.isArray(value)) return value;
@@ -55,6 +54,7 @@ async function loadWorkspaceData(pool, settings) {
   );
   const walkInSales = saleRows.map((row) => ({
     ...row,
+    paymentMethod: "cash",
     customerId: Number(row.customerId),
     recordedBy: Number(row.recordedBy),
     subtotal: Number(row.subtotal),
@@ -67,7 +67,7 @@ async function loadWorkspaceData(pool, settings) {
       costPrice: Number(item.costPrice),
       lineTotal: Number(item.lineTotal)
     })),
-    paymentLabel: PAYMENT_LABELS[row.paymentMethod] || row.paymentMethod
+    paymentLabel: PAYMENT_LABELS.cash
   }));
   const [customerRows] = await pool.execute(
     "SELECT id customerId,full_name name,email,phone FROM customers WHERE customer_type='walk_in' ORDER BY full_name,id"
@@ -121,8 +121,9 @@ async function createWalkInSale(pool, user, input) {
   try {
     await connection.beginTransaction();
     const settings = await readStoreSettings(connection);
+    if (paymentMethod !== "cash") fail("Walk-in sales can only be paid in cash.");
     if (!paymentOptions(settings).some((option) => option.value === paymentMethod)) {
-      fail("Choose a payment method enabled in Store Settings.");
+      fail("Enable cash payments in Store Settings before recording a walk-in sale.");
     }
     const [customers] = await connection.execute(
       "SELECT id,full_name name FROM customers WHERE id=? AND customer_type='walk_in' FOR KEY SHARE",
