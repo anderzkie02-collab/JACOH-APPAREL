@@ -47,6 +47,7 @@ test("Staff direct API writes and private reads are denied before business datab
       if (name === "node:crypto") return crypto;
       if (name === "bcryptjs") return { hashSync: () => "" };
       if (name === "nodemailer" || name === "./paymongo" || name === "./customer-address") return {};
+      if (name === "./olap-cube") return { handleCubeRequest: async () => ({}) };
       if (name === "./security") return securityStub;
       if (name === "../db/admin-access") return policy;
       if (name === "../db/products") return require("../db/products");
