@@ -4,8 +4,7 @@
   // Label every dynamically rendered table so narrow panels can stack fields accessibly.
   // Attribute updates do not retrigger this child-list observer.
   function fitWorkspaceTables() {
-    root.querySelectorAll(".workspace-content .table-scroll:not(.olap-table-scroll) table").forEach((table) => {
-      if (table.closest("#analytics")) return;
+    root.querySelectorAll(".workspace-content .table-scroll table").forEach((table) => {
       table.classList.add("portal-fit-table");
       const headers = Array.from(table.tHead?.rows[0]?.cells || [], (cell) => cell.textContent.trim());
       Array.from(table.tBodies).forEach((body) => Array.from(body.rows).forEach((row) => {
@@ -27,15 +26,6 @@
   let reportRequestSequence = 0;
   let reportFilters = { from: "", to: "", breakdown: "date" };
   let pendingWalkInSaleDraft = null;
-  let olapData = null;
-  let olapCubeMeta = null;
-  let olapCubeData = null;
-  let olapCubeSequence = 0;
-  let olapCubeState = {
-    scope: "all", from: "", to: "", rows: "time", columns: "paymentMethod", measure: "orderValue",
-    slice: null, dice: {}, breakdown: "product", timeLevel: "year", rowLevel: "year",
-    columnLevel: "paymentMethod", breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
-  };
   let transactionScope = null;
   let activeInventoryTab = "inventory-list";
   try {
@@ -47,7 +37,6 @@
   let dashboardChangeCheckInFlight = false;
   let dashboardPeriodSequence = 0;
   let workspaceNavigationSequence = 0;
-  let olapSequence = 0;
   let dashboardPeriod = "today";
   let globalSearchTimer = 0;
   let globalSearchSequence = 0;
@@ -71,7 +60,7 @@
   }
 
   const workspaceTargets = {
-    overview: ["#owner-dashboard", "#staff-dashboard", "#analytics"],
+    overview: ["#owner-dashboard", "#staff-dashboard"],
     products: ["#product-catalog"],
     inventory: ["#inventory"],
     sales: ["#sales"],
@@ -508,536 +497,6 @@
     printWindow.document.close();
   }
 
-  function renderOlap(data) {
-    const panel = root.querySelector("#analytics");
-    if (!panel) return;
-    const labels = { day: "Day", month: "Month", category: "Category", product: "Product", seller: "Seller", status: "Order status" };
-    panel.querySelector("[data-olap-group-heading]").textContent = labels[data.groupBy] || "Group";
-    panel.querySelector("[data-olap-metrics]").innerHTML = `${statCard("ACTIVE ORDERS", data.totals.activeOrders, "Non-cancelled", "↗")}${statCard("CANCELLED", data.totals.cancelledOrders, "In selected period", "×")}${statCard("UNITS", data.totals.units, "Non-cancelled order lines", "▤")}${statCard("GROSS ITEM VALUE", money(data.totals.grossItemValue), "Excludes delivery / cancellations", "₱")}`;
-    const rows = data.rows.length ? data.rows.map((item) => `<tr data-olap-row><td data-label="${esc(labels[data.groupBy] || "GROUP")}"><strong>${esc(item.groupLabel)}</strong></td><td data-label="ORDERS">${Number(item.activeOrders)}</td><td data-label="CANCELLED">${Number(item.cancelledOrders)}</td><td data-label="UNITS">${Number(item.units)}</td><td data-label="GROSS ITEM VALUE"><strong>${money(item.grossItemValue)}</strong></td></tr>`).join("") : `<tr><td colspan="5" class="empty-table">No saved order lines fall within this date range.</td></tr>`;
-    panel.querySelector("[data-olap-rows]").innerHTML = rows;
-    const refreshed = data.live ? `Live transaction data updated ${dateTime(data.generatedAt)}.` : data.lastRefresh ? `Last refreshed ${dateTime(data.lastRefresh.refreshedAt)} · ${Number(data.lastRefresh.factRowCount).toLocaleString()} order lines in the mart.` : "No previous refresh is recorded.";
-    panel.querySelector("[data-olap-refresh-status]").textContent = `${refreshed} ${data.measureNote}`;
-    panel.querySelector('[data-action="download-olap-report"]').disabled = !data.rows.length;
-  }
-  function cubeDimension(id) { return olapCubeMeta?.dimensions?.find((item) => item.id === id) || null; }
-  function cubeLevelLabel(dimensionId, levelId) {
-    return cubeDimension(dimensionId)?.levels?.find((item) => item.id === levelId)?.label || "All";
-  }
-  function cubeValue(value) {
-    if (olapCubeMeta?.measures?.[olapCubeState.measure]?.format === "currency") {
-      return new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 2 }).format(Number(value) || 0).replace("PHP", "₱").replace(/\s/g, "");
-    }
-    return Number(value || 0).toLocaleString("en-PH", { maximumFractionDigits: 2 });
-  }
-  function cubeOptionsMarkup(options, selected) {
-    return options.map((item) => '<option value="' + esc(item.value) + '"' + (String(item.value) === String(selected) ? " selected" : "") + ">" + esc(item.label) + "</option>").join("");
-  }
-  function fillCubeSelect(select, options, selected) {
-    if (!select) return;
-    select.innerHTML = cubeOptionsMarkup(options, selected);
-    if (selected != null) select.value = selected;
-  }
-  function renderCubeMeta(meta) {
-    const panel = root.querySelector("#analytics");
-    const form = panel?.querySelector("[data-cube-form]");
-    if (!form) return;
-    const dims = meta.dimensions || [];
-    const dimensionOptions = dims.map((item) => ({ value: item.id, label: item.label }));
-    const rowOptions = [{ value: "none", label: "None" }, ...dimensionOptions];
-    const columnOptions = [{ value: "none", label: "None" }, ...dimensionOptions];
-    if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.rows)) olapCubeState.rows = "time";
-    if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.columns)) olapCubeState.columns = "paymentMethod";
-    fillCubeSelect(form.elements.namedItem("cubeRows"), rowOptions, olapCubeState.rows);
-    fillCubeSelect(form.elements.namedItem("cubeColumns"), columnOptions, olapCubeState.columns);
-    fillCubeSelect(form.elements.namedItem("cubeMeasure"), Object.entries(meta.measures || {}).map(([value, item]) => ({ value, label: item.label })), olapCubeState.measure);
-    fillCubeSelect(form.elements.namedItem("cubeBreakdown"), dimensionOptions, olapCubeState.breakdown);
-    fillCubeSelect(form.elements.namedItem("cubeTimeLevel"), (cubeDimension("time")?.levels || []).map((item) => ({ value: item.id, label: item.label })), olapCubeState.timeLevel);
-    fillCubeSelect(form.elements.namedItem("cubeScope"), [
-      { value: "all", label: "All eligible orders" }, { value: "live", label: "Live orders" }, { value: "demo", label: "Demo orders" }
-    ], olapCubeState.scope);
-    if (!olapCubeState.from && meta.range?.earliest) olapCubeState.from = meta.range.earliest;
-    if (!olapCubeState.to && meta.range?.latest) olapCubeState.to = meta.range.latest;
-    if (meta.range?.earliest && olapCubeState.from && olapCubeState.from < meta.range.earliest) olapCubeState.from = meta.range.earliest;
-    if (meta.range?.latest && olapCubeState.to && olapCubeState.to > meta.range.latest) olapCubeState.to = meta.range.latest;
-    form.elements.namedItem("from").value = olapCubeState.from || "";
-    form.elements.namedItem("to").value = olapCubeState.to || "";
-
-    const sliceDimension = form.elements.namedItem("sliceDimension");
-    fillCubeSelect(sliceDimension, [{ value: "", label: "No slice" }, ...dimensionOptions], olapCubeState.slice?.dimension || "");
-    const sliceLevel = form.elements.namedItem("sliceLevel");
-    const sliceLevels = cubeDimension(sliceDimension.value)?.levels || [];
-    const selectedSliceLevel = olapCubeState.slice?.level || sliceLevels[0]?.id || "";
-    fillCubeSelect(sliceLevel, sliceLevels.map((item) => ({ value: item.id, label: item.label })), selectedSliceLevel);
-    olapCubeState.slice = olapCubeState.slice && sliceDimension.value
-      ? { ...olapCubeState.slice, dimension: sliceDimension.value, level: sliceLevel.value }
-      : null;
-    const diceRoot = panel.querySelector("[data-cube-dice]");
-    if (diceRoot) diceRoot.innerHTML = dims.map((dimension) => {
-      const values = meta.diceOptions?.[dimension.id] || [];
-      const selected = olapCubeState.dice[dimension.id] || [];
-      const levelLabel = cubeLevelLabel(dimension.id, dimension.filterLevel);
-      return '<div class="cube-dice-item"><label><span>' + esc(dimension.label) + " · " + esc(levelLabel) +
-        ' <small data-cube-dice-count="' + esc(dimension.id) + '">' + selected.length + "</small></span><select multiple size=\"3\" data-cube-dice-dimension=\"" + esc(dimension.id) + "\">" +
-        values.map((item) => '<option value="' + esc(item.key) + '"' + (selected.includes(item.key) ? " selected" : "") + ">" + esc(item.label) + "</option>").join("") +
-        "</select></label><button type=\"button\" class=\"table-action\" data-cube-action=\"select-all\" data-dimension=\"" + esc(dimension.id) + '">SELECT ALL</button></div>';
-    }).join("");
-    const years = meta.yearCounts || [];
-    const yearsTable = panel.querySelector("[data-cube-years]");
-    if (yearsTable) yearsTable.innerHTML = years.length
-      ? years.map((item) => '<span class="cube-year-stat"><strong>' + esc(item.year) + "</strong><small>" + Number(item.transactions).toLocaleString("en-PH") + " transactions · " + cubeValue(item.orderValue) + "</small></span>").join("")
-      : '<span class="cube-year-stat">No facts in this sub-cube.</span>';
-    const unavailable = panel.querySelector("[data-cube-unavailable]");
-    if (unavailable) unavailable.innerHTML = (meta.unavailable || []).map((item) =>
-      "<li><strong>" + esc(item.label) + ":</strong> " + esc(item.reason) + "</li>").join("");
-    panel.querySelector("[data-cube-range]").textContent = meta.range?.earliest && meta.range?.latest
-      ? "Data dates: " + meta.range.earliest + " to " + meta.range.latest + ". " + years.length + " year groups found."
-      : "No facts in this sub-cube.";
-    renderCubeBreadcrumbs();
-    updateCubeDiceCount();
-    if (olapCubeState.slice) void loadCubeSliceOptions();
-  }
-  function renderCubeBreadcrumbs() {
-    const panel = root.querySelector("#analytics");
-    const container = panel?.querySelector("[data-cube-breadcrumbs]");
-    if (!container) return;
-    container.innerHTML = ["rows", "columns"].map((axis) => {
-      const dimensionId = olapCubeState[axis];
-      const dimension = cubeDimension(dimensionId);
-      const path = olapCubeState.drill.filter((item) => item.axis === axis);
-      if (!dimension) return '<div class="cube-breadcrumb"><span>DRILL-DOWN / ' + (axis === "rows" ? "ROWS" : "COLUMNS") + '</span><strong>All</strong></div>';
-      const crumbs = ['<strong>All ' + esc(dimension.label) + "</strong>", ...path.map((item) => "<span>›</span><strong>" + esc(item.label) + "</strong>")].join("");
-      return '<div class="cube-breadcrumb"><span>DRILL-DOWN / ' + (axis === "rows" ? "ROWS" : "COLUMNS") + "</span>" + crumbs +
-        (path.length ? '<button type="button" class="table-action" data-cube-action="roll-up" data-axis="' + axis + '">ROLL-UP</button>' : "") + "</div>";
-    }).join("");
-  }
-  function updateCubeDiceCount() {
-    const panel = root.querySelector("#analytics");
-    if (!panel) return;
-    let count = 0;
-    panel.querySelectorAll("[data-cube-dice-dimension]").forEach((select) => {
-      const selectedCount = [...select.selectedOptions].length;
-      count += selectedCount;
-      const badge = panel.querySelector('[data-cube-dice-count="' + CSS.escape(select.dataset.cubeDiceDimension) + '"]');
-      if (badge) badge.textContent = selectedCount;
-    });
-    const badge = panel.querySelector("[data-cube-filter-count]");
-    if (badge) badge.textContent = String(count);
-  }
-  function syncCubeControlsFromState() {
-    const panel = root.querySelector("#analytics");
-    const form = panel?.querySelector("[data-cube-form]");
-    if (!form) return;
-    const set = (name, value) => { const field = form.elements.namedItem(name); if (field && value != null) field.value = value; };
-    set("cubeRows", olapCubeState.rows);
-    set("cubeColumns", olapCubeState.columns);
-    set("cubeScope", olapCubeState.scope);
-    renderCubeBreadcrumbs();
-  }
-  function readCubeControls() {
-    const panel = root.querySelector("#analytics");
-    const form = panel?.querySelector("[data-cube-form]");
-    if (!form) return;
-    const value = (name) => form.elements.namedItem(name)?.value || "";
-    olapCubeState.scope = value("cubeScope") || "all";
-    olapCubeState.from = value("from");
-    olapCubeState.to = value("to");
-    olapCubeState.rows = value("cubeRows") || "time";
-    olapCubeState.columns = value("cubeColumns") || "none";
-    olapCubeState.measure = value("cubeMeasure") || "orderValue";
-    olapCubeState.breakdown = value("cubeBreakdown") || "product";
-    olapCubeState.timeLevel = value("cubeTimeLevel") || "year";
-    olapCubeState.breakdownLevel = cubeDimension(olapCubeState.breakdown)?.levels?.[0]?.id || "";
-    const sliceDimension = value("sliceDimension");
-    olapCubeState.slice = sliceDimension && value("sliceValue")
-      ? { dimension: sliceDimension, level: value("sliceLevel"), value: value("sliceValue") }
-      : null;
-    olapCubeState.dice = Object.fromEntries([...panel.querySelectorAll("[data-cube-dice-dimension]")]
-      .map((select) => [select.dataset.cubeDiceDimension, [...select.selectedOptions].map((option) => option.value)])
-      .filter(([, selected]) => selected.length));
-    olapCubeState.rowPage = Math.max(1, olapCubeState.rowPage || 1);
-    olapCubeState.columnPage = Math.max(1, olapCubeState.columnPage || 1);
-    updateCubeDiceCount();
-  }
-  async function loadCubeSliceOptions() {
-    const panel = root.querySelector("#analytics");
-    const form = panel?.querySelector("[data-cube-form]");
-    const dimensionId = form?.elements.namedItem("sliceDimension")?.value;
-    const levelId = form?.elements.namedItem("sliceLevel")?.value;
-    const valueSelect = form?.elements.namedItem("sliceValue");
-    if (!dimensionId || !levelId || !valueSelect) {
-      if (valueSelect) valueSelect.innerHTML = '<option value="">Choose a slice value</option>';
-      return;
-    }
-    const params = new URLSearchParams({ mode: "options", scope: olapCubeState.scope, dimension: dimensionId, level: levelId });
-    try {
-      const result = await api.request("/api/olap/cube?" + params.toString());
-      if (panel !== root.querySelector("#analytics") || form.elements.namedItem("sliceDimension").value !== dimensionId) return;
-      const selected = olapCubeState.slice?.dimension === dimensionId && olapCubeState.slice?.level === levelId ? olapCubeState.slice.value : "";
-      valueSelect.innerHTML = '<option value="">Choose a slice value</option>' + result.options.map((item) =>
-        '<option value="' + esc(item.key) + '"' + (item.key === selected ? " selected" : "") + ">" + esc(item.label) + "</option>").join("");
-    } catch (error) {
-      valueSelect.innerHTML = '<option value="">Values unavailable</option>';
-      panel.querySelector("[data-cube-status]").textContent = error.message;
-    }
-  }
-  async function loadOlapCubeMeta() {
-    const panel = root.querySelector("#analytics");
-    if (!panel || root.dataset.workspaceRole !== "owner") return;
-    const version = ++olapCubeSequence;
-    const status = panel.querySelector("[data-cube-status]");
-    status.textContent = "Loading database dimensions and date range…";
-    try {
-      const params = new URLSearchParams({ mode: "meta", scope: olapCubeState.scope });
-      const meta = await api.request("/api/olap/cube?" + params.toString());
-      if (version !== olapCubeSequence || panel !== root.querySelector("#analytics")) return;
-      olapCubeMeta = meta;
-      if (meta.range?.earliest && (!olapCubeState.from || olapCubeState.from < meta.range.earliest || olapCubeState.from > meta.range.latest)) olapCubeState.from = meta.range.earliest;
-      if (meta.range?.latest && (!olapCubeState.to || olapCubeState.to > meta.range.latest || olapCubeState.to < meta.range.earliest)) olapCubeState.to = meta.range.latest;
-      renderCubeMeta(meta);
-      if (meta.range?.earliest && meta.range?.latest) await loadOlapCube();
-      else renderCube({ empty: true, message: "No facts in this sub-cube.", totals: {}, rows: [], columns: [], cells: [], charts: { trend: [], breakdown: [], heatmap: { rows: [], columns: [], cells: [] } } });
-    } catch (error) {
-      root.dataset.olapCubeInitialized = "false";
-      status.textContent = error.message;
-    }
-  }
-  function cubeDrillPath() {
-    return olapCubeState.drill.map((item) => ({ axis: item.axis, dimension: item.dimension, level: item.level, value: item.value }));
-  }
-  async function loadOlapCube(refresh = false) {
-    const panel = root.querySelector("#analytics");
-    const form = panel?.querySelector("[data-cube-form]");
-    if (!panel || !form || root.dataset.workspaceRole !== "owner") return;
-    readCubeControls();
-    const version = ++olapCubeSequence;
-    const status = panel.querySelector("[data-cube-status]");
-    const button = panel.querySelector('[data-cube-action="run"]');
-    if (button) button.disabled = true;
-    status.textContent = refresh ? "Refreshing the current database cube…" : "Building the pivot from current database rows…";
-    const level = {
-      rows: olapCubeState.rowLevel, columns: olapCubeState.columnLevel, time: olapCubeState.timeLevel,
-      breakdown: olapCubeState.breakdownLevel, drill: cubeDrillPath()
-    };
-    const params = new URLSearchParams({
-      rows: olapCubeState.rows, columns: olapCubeState.columns, measure: olapCubeState.measure,
-      breakdown: olapCubeState.breakdown, scope: olapCubeState.scope,
-      from: olapCubeState.from, to: olapCubeState.to, level: JSON.stringify(level),
-      slice: JSON.stringify(olapCubeState.slice), dice: JSON.stringify(olapCubeState.dice),
-      rowPage: String(olapCubeState.rowPage), columnPage: String(olapCubeState.columnPage)
-    });
-    if (refresh) params.set("_", String(Date.now()));
-    try {
-      const data = await api.request("/api/olap/cube?" + params.toString());
-      if (version !== olapCubeSequence || panel !== root.querySelector("#analytics")) return;
-      olapCubeData = data;
-      renderCube(data);
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      if (button?.isConnected) button.disabled = false;
-    }
-  }
-  function renderCubeChart(points, kind) {
-    if (!points?.length) return '<p class="cube-chart-empty">No facts in this sub-cube.</p>';
-    const max = Math.max(1, ...points.map((item) => Math.abs(Number(item.value) || 0)));
-    return '<div class="cube-chart-bars">' + points.map((item) => {
-      const width = Math.max(1, Math.min(100, Math.abs(Number(item.value) || 0) / max * 100));
-      const action = kind === "trend" ? "drill-time" : "drill-breakdown";
-      return '<button type="button" class="cube-chart-bar" data-cube-action="' + action + '" data-key="' + esc(item.key) + '" data-label="' + esc(item.label) + '" title="' + esc(item.label) + " · " + esc(cubeValue(item.value)) + '">' +
-        '<span class="cube-chart-label">' + esc(item.label) + '</span><span class="cube-chart-track"><i style="width:' + width + '%"></i></span><strong>' + esc(cubeValue(item.value)) + "</strong></button>";
-    }).join("") + "</div>";
-  }
-  function renderCubeHeatmap(heatmap) {
-    if (!heatmap?.cells?.length) return '<p class="cube-chart-empty">A heatmap appears when both selected dimensions have enough data.</p>';
-    const max = Math.max(1, ...heatmap.cells.map((item) => Math.abs(Number(item.value) || 0)));
-    const columns = heatmap.columns || [];
-    return '<div class="cube-heatmap-scroll"><table class="cube-heatmap"><thead><tr><th></th>' + columns.map((item) => "<th>" + esc(item.label) + "</th>").join("") +
-      '</tr></thead><tbody>' + (heatmap.rows || []).map((row) => '<tr><th>' + esc(row.label) + "</th>" + columns.map((column) => {
-        const cell = heatmap.cells.find((item) => item.rowKey === row.key && item.columnKey === column.key);
-        const strength = cell ? Math.max(0.04, Math.min(0.45, Math.abs(Number(cell.value) || 0) / max * 0.45)) : 0;
-        return '<td style="--cube-heat:' + strength + '">' + (cell ? esc(cubeValue(cell.value)) : "—") + "</td>";
-      }).join("") + "</tr>").join("") + "</tbody></table></div>";
-  }
-  function renderCube(data) {
-    const panel = root.querySelector("#analytics");
-    if (!panel) return;
-    const totals = data.totals || {};
-    const metrics = panel.querySelector("[data-cube-metrics]");
-    if (metrics) metrics.innerHTML = [
-      statCard("ORDER VALUE", cubeValue(totals.orderValue), "Same eligible total as Owner Reports", "₱"),
-      statCard("TRANSACTIONS", Number(totals.transactions || 0).toLocaleString("en-PH"), "Distinct orders in this sub-cube", "↗"),
-      statCard("ITEMS SOLD", Number(totals.itemsSold || 0).toLocaleString("en-PH"), "Quantity from order lines", "▤"),
-      statCard("CUSTOMERS", Number(totals.customers || 0).toLocaleString("en-PH"), "Distinct customer accounts", "♙")
-    ].join("");
-    const rowMap = new Map((data.rows || []).map((item) => [item.key, item]));
-    const columnMap = new Map((data.columns || []).map((item) => [item.key, item]));
-    const cellMap = new Map((data.cells || []).map((item) => [JSON.stringify([item.rowKey, item.columnKey]), item]));
-    const maxCell = Math.max(1, ...(data.cells || []).map((item) => Math.abs(Number(item.value) || 0)));
-    const columns = data.columns || [];
-    const rowItems = data.rows || [];
-    const rowLabel = cubeDimension(data.rowsDimension)?.label || "All";
-    const columnLabel = cubeDimension(data.columnsDimension)?.label || "All";
-    const heading = panel.querySelector("[data-cube-row-heading]");
-    if (heading) heading.textContent = rowLabel + " / " + cubeLevelLabel(data.rowsDimension, data.rowLevel);
-    const columnHeading = panel.querySelector("[data-cube-column-heading]");
-    if (columnHeading) columnHeading.textContent = columnLabel + " / " + cubeLevelLabel(data.columnsDimension, data.columnLevel);
-    const head = panel.querySelector("[data-cube-matrix-head]");
-    if (head) head.innerHTML = "<tr><th>" + esc(rowLabel) + "</th>" + columns.map((item) =>
-      '<th><button type="button" data-cube-action="drill-column" data-key="' + esc(item.key) + '" data-label="' + esc(item.label) + '">' + esc(item.label) + "</button></th>").join("") +
-      "<th>Grand total</th></tr>";
-    const body = panel.querySelector("[data-cube-matrix-body]");
-    if (body) {
-      const rowsHtml = rowItems.map((row) => {
-        const rowValue = Number(row.value) || 0;
-        const cells = columns.map((column) => {
-          const cell = cellMap.get(JSON.stringify([row.key, column.key]));
-          if (!cell) return '<td class="cube-empty-cell" data-label="' + esc(column.label) + '">—</td>';
-          const value = Number(cell.value) || 0;
-          const strength = Math.max(0.03, Math.min(0.42, Math.abs(value) / maxCell * 0.42));
-          const share = data.grandTotal ? (value / Number(data.grandTotal) * 100) : 0;
-          return '<td data-label="' + esc(column.label) + '" style="--cube-heat:' + strength + '"><button type="button" class="cube-cell-value" data-cube-action="drill-cell" data-row-key="' +
-            esc(row.key) + '" data-row-label="' + esc(row.label) + '" data-column-key="' + esc(column.key) + '" data-column-label="' + esc(column.label) + '">' +
-            "<strong>" + esc(cubeValue(value)) + "</strong><small>" + share.toFixed(1) + "%</small></button></td>";
-        }).join("");
-        return '<tr><th><button type="button" data-cube-action="drill-row" data-key="' + esc(row.key) + '" data-label="' + esc(row.label) + '">' +
-          esc(row.label) + "</button></th>" + cells + '<td data-label="Grand total"><strong>' + esc(cubeValue(rowValue)) + "</strong></td></tr>";
-      }).join("");
-      const columnTotals = columns.map((column) => {
-        const item = columnMap.get(column.key);
-        return '<td data-label="' + esc(column.label) + '"><strong>' + esc(cubeValue(item?.value || 0)) + "</strong></td>";
-      }).join("");
-      const grand = data.grandTotal || 0;
-      const grandRow = '<tr class="cube-grand-row"><th>Grand total</th>' + columnTotals + '<td data-label="Grand total"><strong>' + esc(cubeValue(grand)) + "</strong></td></tr>";
-      body.innerHTML = data.empty
-        ? '<tr><td class="empty-table" colspan="' + (columns.length + 2) + '">No facts in this sub-cube.</td></tr>'
-        : rowsHtml + grandRow;
-    }
-    const rowPage = data.rowPage || { page: 1, pageCount: 1, totalGroups: rowItems.length };
-    const columnPage = data.columnPage || { page: 1, pageCount: 1, totalGroups: columns.length };
-    panel.querySelector("[data-cube-row-pages]").textContent = "Rows " + rowPage.page + " / " + rowPage.pageCount + " · " + rowPage.totalGroups + " groups";
-    panel.querySelector("[data-cube-column-pages]").textContent = "Columns " + columnPage.page + " / " + columnPage.pageCount + " · " + columnPage.totalGroups + " groups";
-    panel.querySelector('[data-cube-action="previous-rows"]').disabled = rowPage.page <= 1;
-    panel.querySelector('[data-cube-action="next-rows"]').disabled = rowPage.page >= rowPage.pageCount;
-    panel.querySelector('[data-cube-action="previous-columns"]').disabled = columnPage.page <= 1;
-    panel.querySelector('[data-cube-action="next-columns"]').disabled = columnPage.page >= columnPage.pageCount;
-    const charts = data.charts || {};
-    panel.querySelector("[data-cube-trend]").innerHTML = renderCubeChart(charts.trend, "trend");
-    panel.querySelector("[data-cube-breakdown]").innerHTML = renderCubeChart(charts.breakdown, "breakdown");
-    panel.querySelector("[data-cube-heatmap]").innerHTML = renderCubeHeatmap(charts.heatmap);
-    panel.querySelector("[data-cube-breakdown-title]").textContent = cubeDimension(charts.breakdownDimension)?.label || "Breakdown";
-    panel.querySelector("[data-cube-status]").textContent = data.empty
-      ? "No facts in this sub-cube."
-      : "Updated " + dateTime(data.generatedAt) + " · " + data.from + " to " + data.to + " · " + data.scope + " transaction scope.";
-    panel.querySelector('[data-cube-action="export"]').disabled = Boolean(data.empty);
-    renderCubeBreadcrumbs();
-  }
-  function cubeCsvCell(value) {
-    const text = String(value ?? "");
-    return '"' + text.replace(/"/g, '""') + '"';
-  }
-  function downloadCubeCsv() {
-    if (!olapCubeData || olapCubeData.empty) return notify("There are no cube facts to export.", "workspace-message");
-    const data = olapCubeData;
-    const columns = data.columns || [];
-    const cellMap = new Map((data.cells || []).map((item) => [JSON.stringify([item.rowKey, item.columnKey]), item.value]));
-    const lines = [
-      ["JACOH OLAP CUBE EXPLORER"], ["Generated", data.generatedAt], ["Scope", data.scope],
-      ["Date range", data.from + " to " + data.to], ["Measure", olapCubeMeta?.measures?.[data.measure]?.label || data.measure], [],
-      [cubeDimension(data.rowsDimension)?.label || "All", ...columns.map((item) => item.label), "Grand total"]
-    ];
-    for (const row of data.rows || []) {
-      lines.push([row.label, ...columns.map((column) => {
-        const value = cellMap.get(JSON.stringify([row.key, column.key]));
-        return value == null ? "" : value;
-      }), row.value]);
-    }
-    lines.push(["Grand total", ...columns.map((column) => column.value), data.grandTotal]);
-    const blob = new Blob(["\uFEFF" + lines.map((line) => line.map(cubeCsvCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "jacoh-olap-" + data.scope + "-" + data.from + "-to-" + data.to + ".csv";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  }
-  function drillCube(axis, dimensionId, levelId, key, label) {
-    if (!dimensionId || key === "__all__") return;
-    const dimension = cubeDimension(dimensionId);
-    const levelIndex = dimension?.levels?.findIndex((item) => item.id === levelId) ?? -1;
-    if (levelIndex < 0) return;
-    const nextLevel = dimension.levels[levelIndex + 1]?.id;
-    if (!nextLevel) return;
-    const axisDimension = olapCubeState[axis];
-    if (axisDimension !== dimensionId) {
-      olapCubeState.drill = olapCubeState.drill.filter((item) => item.axis !== axis);
-      olapCubeState[axis] = dimensionId;
-      olapCubeState[axis === "rows" ? "rowLevel" : "columnLevel"] = levelId;
-    }
-    olapCubeState.drill.push({ axis, dimension: dimensionId, level: levelId, value: String(key), label: String(label), nextLevel });
-    olapCubeState[axis === "rows" ? "rowLevel" : "columnLevel"] = nextLevel;
-    olapCubeState.rowPage = 1;
-    olapCubeState.columnPage = 1;
-    syncCubeControlsFromState();
-    void loadOlapCube();
-  }
-  function rollUpCube(axis) {
-    const index = olapCubeState.drill.map((item) => item.axis).lastIndexOf(axis);
-    if (index < 0) return;
-    const [removed] = olapCubeState.drill.splice(index, 1);
-    olapCubeState[axis === "rows" ? "rowLevel" : "columnLevel"] = removed.level;
-    olapCubeState.rowPage = 1;
-    olapCubeState.columnPage = 1;
-    void loadOlapCube();
-  }
-  function swapCubeAxesState(state) {
-    return {
-      ...state,
-      rows: state.columns,
-      columns: state.rows,
-      rowLevel: state.columnLevel,
-      columnLevel: state.rowLevel,
-      rowPage: state.columnPage,
-      columnPage: state.rowPage,
-      drill: (state.drill || []).map((item) => ({
-        ...item, axis: item.axis === "rows" ? "columns" : "rows"
-      }))
-    };
-  }
-  function clearCubeFilters() {
-    olapCubeState.slice = null;
-    olapCubeState.dice = {};
-    olapCubeState.drill = [];
-    olapCubeState.rowLevel = cubeDimension(olapCubeState.rows)?.levels?.[0]?.id || "year";
-    olapCubeState.columnLevel = cubeDimension(olapCubeState.columns)?.levels?.[0]?.id || "";
-    olapCubeState.rowPage = 1;
-    olapCubeState.columnPage = 1;
-    const panel = root.querySelector("#analytics");
-    if (panel) {
-      const form = panel.querySelector("[data-cube-form]");
-      form.elements.namedItem("sliceDimension").value = "";
-      form.elements.namedItem("sliceValue").innerHTML = '<option value="">Choose a slice value</option>';
-      panel.querySelectorAll("[data-cube-dice-dimension]").forEach((select) => { [...select.options].forEach((option) => { option.selected = false; }); });
-    }
-    updateCubeDiceCount();
-    syncCubeControlsFromState();
-    void loadOlapCube();
-  }
-  function resetCube() {
-    olapCubeState = {
-      scope: "all", from: olapCubeMeta?.range?.earliest || "", to: olapCubeMeta?.range?.latest || "",
-      rows: "time", columns: "paymentMethod", measure: "orderValue", slice: null, dice: {},
-      breakdown: "product", timeLevel: "year", rowLevel: "year", columnLevel: "paymentMethod",
-      breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
-    };
-    renderCubeMeta(olapCubeMeta || { dimensions: [], measures: {}, diceOptions: {}, yearCounts: [] });
-    syncCubeControlsFromState();
-    void loadOlapCube();
-  }
-  async function handleCubeAction(button) {
-    const action = button.dataset.cubeAction;
-    if (action === "run") { readCubeControls(); olapCubeState.rowPage = 1; olapCubeState.columnPage = 1; await loadOlapCube(); return true; }
-    if (action === "refresh") {
-      if (!olapCubeMeta) await loadOlapCubeMeta();
-      else await loadOlapCube(true);
-      return true;
-    }
-    if (action === "export") { downloadCubeCsv(); return true; }
-    if (action === "reset") { resetCube(); return true; }
-    if (action === "clear-filters") { clearCubeFilters(); return true; }
-    if (action === "roll-up") { rollUpCube(button.dataset.axis); return true; }
-    if (action === "swap-axes") {
-      olapCubeState = swapCubeAxesState(olapCubeState);
-      syncCubeControlsFromState();
-      renderCubeBreadcrumbs();
-      void loadOlapCube();
-      return true;
-    }
-    if (action === "select-all") {
-      const select = root.querySelector('[data-cube-dice-dimension="' + CSS.escape(button.dataset.dimension) + '"]');
-      if (select) [...select.options].forEach((option) => { option.selected = true; });
-      readCubeControls(); updateCubeDiceCount(); return true;
-    }
-    if (action === "previous-rows" || action === "next-rows" || action === "previous-columns" || action === "next-columns") {
-      const axis = action.includes("rows") ? "row" : "column";
-      olapCubeState[axis + "Page"] = Math.max(1, olapCubeState[axis + "Page"] + (action.startsWith("next") ? 1 : -1));
-      await loadOlapCube(); return true;
-    }
-    if (action === "drill-row" || action === "drill-column") {
-      const axis = action === "drill-row" ? "rows" : "columns";
-      drillCube(axis, olapCubeState[axis], olapCubeState[axis === "rows" ? "rowLevel" : "columnLevel"], button.dataset.key, button.dataset.label);
-      return true;
-    }
-    if (action === "drill-cell") {
-      const currentRows = olapCubeState.rows;
-      const currentColumns = olapCubeState.columns;
-      const rowLevel = olapCubeState.rowLevel;
-      const columnLevel = olapCubeState.columnLevel;
-      const rowDimension = cubeDimension(currentRows);
-      const columnDimension = cubeDimension(currentColumns);
-      const changes = [];
-      if (rowDimension && button.dataset.rowKey !== "__all__") {
-        const index = rowDimension.levels.findIndex((item) => item.id === rowLevel);
-        changes.push({ axis: "rows", dimension: currentRows, level: rowLevel, value: button.dataset.rowKey, label: button.dataset.rowLabel, nextLevel: rowDimension.levels[index + 1]?.id || rowLevel });
-      }
-      if (columnDimension && button.dataset.columnKey !== "__all__") {
-        const index = columnDimension.levels.findIndex((item) => item.id === columnLevel);
-        changes.push({ axis: "columns", dimension: currentColumns, level: columnLevel, value: button.dataset.columnKey, label: button.dataset.columnLabel, nextLevel: columnDimension.levels[index + 1]?.id || columnLevel });
-      }
-      for (const item of changes) {
-        olapCubeState.drill.push(item);
-        olapCubeState[item.axis === "rows" ? "rowLevel" : "columnLevel"] = item.nextLevel;
-      }
-      olapCubeState.rowPage = 1; olapCubeState.columnPage = 1;
-      renderCubeBreadcrumbs(); void loadOlapCube(); return true;
-    }
-    if (action === "drill-time") {
-      const level = olapCubeData?.charts?.timeLevel || "year";
-      const axis = olapCubeState.rows === "time" ? "rows" : olapCubeState.columns === "time" ? "columns" : "rows";
-      drillCube(axis, "time", level, button.dataset.key, button.dataset.label); return true;
-    }
-    if (action === "drill-breakdown") {
-      const dimension = olapCubeData?.charts?.breakdownDimension || olapCubeState.breakdown;
-      const level = olapCubeData?.charts?.breakdownLevel || cubeDimension(dimension)?.levels?.[0]?.id;
-      const axis = olapCubeState.rows === dimension ? "rows" : olapCubeState.columns === dimension ? "columns" : "rows";
-      drillCube(axis, dimension, level, button.dataset.key, button.dataset.label); return true;
-    }
-    return false;
-  }
-  async function loadOlap(refreshData = false) {
-    const panel = root.querySelector("#analytics");
-    if (!panel || root.dataset.workspaceRole !== "owner") return;
-    const requestVersion = ++olapSequence;
-    const requestedScope = transactionScope;
-    const form = panel.querySelector("[data-olap-filter-form]");
-    const status = panel.querySelector("[data-olap-refresh-status]");
-    const runButton = form.querySelector('[type="submit"]');
-    const refreshButton = panel.querySelector('[data-action="refresh-olap"]');
-    runButton.disabled = true; refreshButton.disabled = true;
-    status.textContent = "Loading current transaction totals…";
-    try {
-      // Analytics reads current order data; no snapshot refresh is needed.
-      const params = new URLSearchParams(Object.fromEntries(new FormData(form).entries()));
-      if (transactionScope) params.set("transactions", transactionScope);
-      const data = await api.request(`/api/olap/summary?${params.toString()}`);
-      if (requestVersion !== olapSequence || panel !== root.querySelector("#analytics") || requestedScope !== transactionScope) return;
-      olapData = data;
-      renderOlap(data);
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      runButton.disabled = false; refreshButton.disabled = false;
-    }
-  }
-  function downloadOlapReport() {
-    if (!olapData) return notify("Run an OLAP analysis before downloading a report.");
-    const labels = { day: "Day", month: "Month", category: "Category", product: "Product", seller: "Seller", status: "Order status" };
-    const rows = [["JACOH OWNER OLAP REPORT"],["Generated",new Date().toISOString()],["Transactions",scopeLabel(olapData)],["Date range",`${olapData.from} to ${olapData.to}`],["Grouped by",labels[olapData.groupBy] || olapData.groupBy],["Measure",olapData.measureNote],[],[labels[olapData.groupBy] || "Group","Active orders","Cancelled orders","Units","Gross item value (PHP)"],...olapData.rows.map((item) => [item.groupLabel,item.activeOrders,item.cancelledOrders,item.units,item.grossItemValue])];
-    const csv = "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a"); link.href = url; link.download = `jacoh-owner-${olapData.transactionScope}-olap-${olapData.from}-to-${olapData.to}.csv`; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify("The Owner-only OLAP aggregation has been downloaded.", "workspace-message");
-  }
   function selectWorkspacePanel(requestedId, updateUrl = false, preserveScroll = false) {
     const access = dashboardData?.access;
     if (!access) return;
@@ -1095,14 +554,6 @@
     else activityRequestSequence++;
     if (denied) notify("Access denied", "workspace-message");
     if (panelId === "reports" && root.dataset.workspaceRole === "owner") void loadOwnerReport();
-    if (panelId === "overview" && root.dataset.workspaceRole === "owner" && root.dataset.olapInitialized !== "true") {
-      root.dataset.olapInitialized = "true";
-      void loadOlap(true);
-    }
-    if (panelId === "analytics" && root.dataset.workspaceRole === "owner" && root.dataset.olapCubeInitialized !== "true") {
-      root.dataset.olapCubeInitialized = "true";
-      void loadOlapCubeMeta();
-    }
   }
 
   function authPage(signUp) {
@@ -1721,45 +1172,6 @@
       </div>
     </section>`;
   }
-  function analyticsPanel() {
-    const to = new Date().toISOString().slice(0, 10);
-    const from = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
-    return `<section class="dashboard-panel table-panel module-panel olap-module" id="analytics"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">OWNER / SALES DATA MART</div><h2>OLAP ANALYTICS</h2></div><div class="olap-actions"><button class="panel-link" type="button" data-action="refresh-olap">REFRESH DATA ↻</button><button class="panel-link" type="button" data-action="download-olap-report" disabled>DOWNLOAD CSV ↗</button></div></div><p class="olap-explainer">Explore order-line data by date, product, category, Seller or order status. This report reads current saved transactions and follows the selected Live or Demo view.</p><form class="olap-filter-form" data-olap-filter-form><label>FROM<input type="date" name="from" value="${from}" required /></label><label>TO<input type="date" name="to" value="${to}" required /></label><label>GROUP BY<select name="groupBy"><option value="month" selected>Month</option><option value="day">Day</option><option value="category">Category</option><option value="product">Product</option><option value="seller">Seller</option><option value="status">Order status</option></select></label><button type="submit" class="workspace-primary">RUN ANALYSIS <span>↗</span></button></form><p class="olap-refresh-status" data-olap-refresh-status role="status" aria-live="polite">Open this panel to load current transaction totals.</p><div class="olap-metrics" data-olap-metrics><p class="empty-table">OLAP metrics will appear after refresh.</p></div><div class="table-scroll olap-table-scroll"><table><thead><tr><th data-olap-group-heading>GROUP</th><th>ORDERS</th><th>CANCELLED</th><th>UNITS</th><th>GROSS ITEM VALUE</th></tr></thead><tbody data-olap-rows><tr><td colspan="5" class="empty-table">No analytics data loaded yet.</td></tr></tbody></table></div><div class="panel-footnote">GROSS MERCHANDISE VALUE EXCLUDES CANCELLED ORDERS AND DELIVERY FEES · COD IS DUE ON DELIVERY, NOT PAID ONLINE</div></section>${olapCubePanel()}`;
-  }
-  function olapCubePanel() {
-    return `<section class="cube-explorer" aria-labelledby="cube-title">
-      <div class="cube-heading"><div><div class="eyebrow">READ-ONLY / LIVE DATABASE</div><h2 id="cube-title">OLAP Cube Explorer</h2><p>Aggregate eligible online orders with the same total and status rules as Owner Reports.</p></div><div class="cube-heading-actions"><span class="cube-rolap-badge">DATABASE ROLAP</span><button type="button" class="panel-link" data-cube-action="refresh">REFRESH ↻</button><button type="button" class="panel-link" data-cube-action="reset">RESET CUBE</button><button type="button" class="panel-link" data-cube-action="export" disabled>EXPORT CSV ↗</button></div></div>
-      <form class="cube-controls" data-cube-form>
-        <label>FROM<input type="date" name="from" required /></label>
-        <label>TO<input type="date" name="to" required /></label>
-        <label>TRANSACTIONS<select name="cubeScope"><option value="all">All eligible orders</option><option value="live">Live orders</option><option value="demo">Demo orders</option></select></label>
-        <label>ROWS<select name="cubeRows"></select></label>
-        <label>COLUMNS<select name="cubeColumns"></select></label>
-        <label>MEASURE<select name="cubeMeasure"></select></label>
-        <label>SLICE DIMENSION<select name="sliceDimension"><option value="">No slice</option></select></label>
-        <label>SLICE LEVEL<select name="sliceLevel"></select></label>
-        <label>SLICE VALUE<select name="sliceValue"><option value="">Choose a slice value</option></select></label>
-        <label>TREND GRANULARITY<select name="cubeTimeLevel"></select></label>
-        <label>BREAKDOWN BY<select name="cubeBreakdown"></select></label>
-        <button type="submit" class="workspace-primary" data-cube-action="run">RUN CUBE <span>↗</span></button>
-        <details class="cube-dice-details"><summary>DICE <span class="cube-filter-badge" data-cube-filter-count>0</span><small>Multi-select values across dimensions</small></summary><div class="cube-dice-grid" data-cube-dice></div><div class="cube-dice-actions"><button type="button" class="table-action" data-cube-action="clear-filters">CLEAR FILTERS</button></div></details>
-      </form>
-      <p class="cube-status" data-cube-status role="status" aria-live="polite">Open this panel to inspect the database facts.</p>
-      <div class="cube-data-range" data-cube-range></div><div class="cube-year-stats" data-cube-years></div>
-      <details class="cube-unavailable"><summary>Unavailable fields</summary><ul data-cube-unavailable></ul></details>
-      <div class="cube-breadcrumbs" data-cube-breadcrumbs></div>
-      <div class="olap-metrics cube-metrics" data-cube-metrics><p class="empty-table">Cube metrics appear after loading.</p></div>
-      <div class="cube-charts">
-        <section class="cube-chart-panel"><div class="eyebrow">TREND / TIME HIERARCHY</div><h3>Time trend</h3><div data-cube-trend><p class="cube-chart-empty">Loading trend…</p></div></section>
-        <section class="cube-chart-panel"><div class="eyebrow">BREAKDOWN / SELECTED DIMENSION</div><h3 data-cube-breakdown-title>Product</h3><div data-cube-breakdown><p class="cube-chart-empty">Loading breakdown…</p></div></section>
-        <section class="cube-chart-panel cube-heatmap-panel"><div class="eyebrow">TOP DIMENSION PAIRS</div><h3>Top 3 heatmap</h3><div data-cube-heatmap><p class="cube-chart-empty">Loading heatmap…</p></div></section>
-      </div>
-      <div class="cube-matrix-heading"><div><div class="eyebrow">PIVOT MATRIX</div><h3>Pivot</h3><p><span data-cube-row-heading>Time / Year</span> × <span data-cube-column-heading>Payment method</span> · cell shades compare values; each cell shows its share of the filtered grand total.</p></div><button type="button" class="table-action" data-cube-action="swap-axes">SWAP ROWS / COLUMNS</button></div>
-      <div class="cube-table-scroll table-scroll"><table><thead data-cube-matrix-head><tr><th>Rows</th><th>Columns</th><th>Grand total</th></tr></thead><tbody data-cube-matrix-body><tr><td class="empty-table" colspan="3">No facts in this sub-cube.</td></tr></tbody></table></div>
-      <div class="cube-pagination"><div><button type="button" class="table-action" data-cube-action="previous-rows" disabled>PREVIOUS ROWS</button><span data-cube-row-pages>Rows 1 / 1</span><button type="button" class="table-action" data-cube-action="next-rows" disabled>NEXT ROWS</button></div><div><button type="button" class="table-action" data-cube-action="previous-columns" disabled>PREVIOUS COLUMNS</button><span data-cube-column-pages>Columns 1 / 1</span><button type="button" class="table-action" data-cube-action="next-columns" disabled>NEXT COLUMNS</button></div></div>
-      <div class="panel-footnote">PIVOT · SLICE · DICE · DRILL-DOWN · ROLL-UP · order value follows the Owner Reports total; all values are aggregated in PostgreSQL.</div>
-    </section>`;
-  }
   function portalUsersPanel(data) {
     const users = data.portalUsers || [];
     const rows = users.length ? users.map((item) => {
@@ -2049,7 +1461,7 @@ function dashboardSalesChart(values, periodLabel) {
     const navLinks = nav.map(({id,label,mark},index) => `<a class="workspace-nav-link ${index===0?"active":""}" href="#${id}" data-workspace-nav="${id}" data-workspace-label="${label}" ${index===0?'aria-current="page"':""}>${icon(mark)}<span>${label}</span>${id==="inventory" && Number(data.inventoryAlertCount) > 0 ? `<b>${Number(data.inventoryAlertCount)}</b>` : ""}</a>`).join("");
     const topProducts = data.topProducts.length ? data.topProducts.map((item,index) => `<div class="stock-alert"><span class="alert-number">${String(index+1).padStart(2,"0")}</span><div><strong>${esc(item.name)}</strong><small>${item.unitsOrdered} units ordered</small></div></div>`).join("") : `<p class="empty-table">Top products appear after the first orders.</p>`;
     const lowStockRows = low.length ? low.slice(0,8).map((item) => `<div class="inventory-item"><img src="${esc(item.image)}" alt=""/><div><strong>${esc(item.name)}</strong><small>${esc(item.sku)} · ${item.stock} units left</small></div><span class="inventory-level"><i style="width:${Math.max(12,Math.min(100,item.stock*6))}%"></i></span></div>`).join("") : `<p class="empty-table">All active products are above the low-stock threshold.</p>`;
-    const ownerModules = isOwner ? `${portalUsersPanel(data)}${activityPanel()}${analyticsPanel()}` : "";
+    const ownerModules = isOwner ? `${portalUsersPanel(data)}${activityPanel()}` : "";
     return `<div class="workspace-layout"><aside class="workspace-sidebar">${logo()}<div class="workspace-role-label">${isOwner?"ADMIN PORTAL":"STAFF PORTAL"}<span class="preview-tag">LIVE</span></div><div class="workspace-nav-label">${isOwner?"ADMIN TOOLS":"STAFF TOOLS"}</div><nav class="workspace-nav" aria-label="${isOwner?"Admin":"Staff"} navigation">${navLinks}</nav><div class="sidebar-spacer"></div><div class="workspace-help"><span>J</span><div><strong>${esc(data.user.name)}</strong><small>${esc(data.user.email)}</small></div><b>↗</b></div><button class="sidebar-store-link" type="button" data-action="logout">← SIGN OUT</button></aside>
       <div class="workspace-main"><header class="workspace-topbar"><div class="workspace-crumb"><span>JACOH /</span> ${isOwner?"ADMIN PORTAL":"STAFF PORTAL"}</div><div class="workspace-top-actions"><div class="workspace-notification-anchor"><button class="workspace-account-link" type="button" data-action="toggle-notifications" aria-label="Stock notifications" aria-controls="dashboard-notifications" aria-expanded="false" title="Low-stock and out-of-stock notifications">ALERTS ${hasUnreadAlerts(data) ? '<span class="sample-data-label" data-alert-unread-dot aria-label="Unread alerts"><i></i></span>' : ""}</button>${dashboardNotificationMarkup(data)}</div><span class="sample-data-label"><i></i> LIVE DATABASE CONNECTION</span><button class="workspace-account-link" type="button" data-action="change-password">PASSWORD</button><button class="workspace-avatar" type="button" data-action="profile" aria-label="My profile" title="My profile">${esc(data.user.name.split(/\s+/).map((x)=>x[0]).join("").slice(0,2).toUpperCase())}</button></div></header>
       <main class="workspace-content"><div class="workspace-heading" id="overview"><div><div class="portal-kicker"><span></span> JACOH APPAREL — ${isOwner?"OWNER":"STAFF"}</div><h1>${isOwner?"DASHBOARD":"TODAY'S WORK"}</h1><p>${isOwner?"Your store activity at a glance.":esc(data.user.name)+" · today's staff work."}</p></div><button class="workspace-primary" type="button" data-action="jump-orders">VIEW ORDERS <span>↗</span></button></div><div class="transaction-sync-tools"><span data-sync-status role="status">Updated ${esc(dateTime(data.generatedAt))}</span></div><div id="workspace-message" class="portal-message" role="status" aria-live="polite"></div><div id="workspace-form-slot" class="workspace-form-slot" hidden></div><section id="global-search-results" class="dashboard-panel quick-panel" hidden></section>${isOwner ? ownerDashboardMarkup(data) : staffDashboardMarkup(data)}
@@ -2110,15 +1522,6 @@ function dashboardSalesChart(values, periodLabel) {
       root.innerHTML = `<main class="auth-layout"><section class="auth-panel"><div class="auth-card"><h2>WORKSPACE UNAVAILABLE</h2><p>${esc(error.message)}</p><a class="auth-submit" href="/sign-in">RETURN TO SIGN IN</a></div></section></main>`;
     }
   }
-
-  root.addEventListener("submit", async (event) => {
-    const form = event.target.closest("[data-cube-form]");
-    if (!form) return;
-    event.preventDefault();
-    if (!form.reportValidity()) return;
-    try { await handleCubeAction(form.querySelector('[data-cube-action="run"]')); }
-    catch (error) { const status = root.querySelector("[data-cube-status]"); if (status) status.textContent = error.message; }
-  });
 
   root.addEventListener("submit", async (event) => {
     const activityForm = event.target.closest("[data-activity-filter-form]");
@@ -2225,27 +1628,18 @@ function dashboardSalesChart(values, periodLabel) {
         orderStatusFilter: root.querySelector('#orders [name="orderStatusFilter"]')?.value || "all",
         orderCourierFilter: root.querySelector('#orders [name="orderCourierFilter"]')?.value || "",
         orderDateFilter: root.querySelector('#orders [name="orderDateFilter"]')?.value || "",
-        olap: [...(root.querySelector("[data-olap-filter-form]")?.elements || [])].filter((field) => field.name).map((field) => [field.name, field.value]),
         scroll: root.querySelector(".workspace-main")?.scrollTop || 0,
         windowScroll: window.scrollY,
         tables: [...root.querySelectorAll(".table-scroll")].map((table) => table.scrollLeft)
       };
       dashboardData = data;
       if (data.ownerDashboard?.selectedPeriod) dashboardPeriod = data.ownerDashboard.selectedPeriod;
-      ++olapSequence;
-      olapData = null;
-      root.dataset.olapCubeInitialized = "false";
       root.innerHTML = dashboard(data);
-      root.dataset.olapInitialized = "false";
       if (state.notificationsOpen) {
         const notificationPanel = root.querySelector("#dashboard-notifications");
         const notificationButton = root.querySelector('[data-action="toggle-notifications"]');
         if (notificationPanel) notificationPanel.hidden = false;
         notificationButton?.setAttribute("aria-expanded", "true");
-      }
-      for (const [name, value] of state.olap) {
-        const field = root.querySelector("[data-olap-filter-form]")?.elements.namedItem(name);
-        if (field) field.value = value;
       }
       const search = root.querySelector("[data-dashboard-search]");
       if (search) search.value = state.search;
@@ -2369,8 +1763,6 @@ function dashboardSalesChart(values, periodLabel) {
       finally { if (button.isConnected) button.disabled = false; }
       return;
     }
-    const olapForm = event.target.closest("[data-olap-filter-form]");
-    if (olapForm) { event.preventDefault(); if (olapForm.reportValidity()) await loadOlap(false); return; }
     const form = event.target.closest("[data-workspace-form]");
     if (!form) return;
     event.preventDefault();
@@ -2503,16 +1895,6 @@ function dashboardSalesChart(values, periodLabel) {
     });
   });
   root.addEventListener("click", async (event) => {
-    const cubeButton = event.target.closest("[data-cube-action]");
-    if (cubeButton && cubeButton.dataset.cubeAction !== "run") {
-      event.preventDefault();
-      try { await handleCubeAction(cubeButton); }
-      catch (error) { const status = root.querySelector("[data-cube-status]"); if (status) status.textContent = error.message; }
-      return;
-    }
-  });
-
-  root.addEventListener("click", async (event) => {
     const activityPage = event.target.closest("[data-activity-page]");
     if (activityPage) {
       if (dashboardData?.access.role !== "owner") { notify("Access denied", "workspace-message"); return; }
@@ -2625,8 +2007,6 @@ function dashboardSalesChart(values, periodLabel) {
       if (action === "download-report") { downloadReport(); return; }
       if (action === "export-inventory-report") { downloadInventoryReport(); return; }
       if (action === "print-report") { printOwnerReport(); return; }
-      if (action === "refresh-olap") { await loadOlap(true); return; }
-      if (action === "download-olap-report") { downloadOlapReport(); return; }
       if (action === "restock-pick" || action === "restock" || action === "add-inventory-receipt") { openStockForm(button.dataset.id || ""); return; }
       if (action === "add-stock-order") { openStockOrderForm(); return; }
       if (action === "add-supplier") { openSupplierForm(); return; }
@@ -2671,54 +2051,6 @@ function dashboardSalesChart(values, periodLabel) {
       if (action === "reply-inquiry") { openInquiryForm(button.dataset.id); return; }
       if (action === "new-inquiry") { openInquiryForm(); return; }
     } catch (error) { notify(error.message, "workspace-message"); }
-  });
-
-  root.addEventListener("change", (event) => {
-    const field = event.target;
-    if (!field.closest("[data-cube-form]")) return;
-    const name = field.name;
-    if (name === "cubeScope") {
-      olapCubeState.scope = field.value;
-      olapCubeState.from = "";
-      olapCubeState.to = "";
-      olapCubeState.slice = null;
-      olapCubeState.dice = {};
-      olapCubeState.drill = [];
-      olapCubeState.rowPage = 1;
-      olapCubeState.columnPage = 1;
-      void loadOlapCubeMeta();
-      return;
-    }
-    if (name === "cubeRows" || name === "cubeColumns") {
-      const axis = name === "cubeRows" ? "rows" : "columns";
-      const levelKey = axis === "rows" ? "rowLevel" : "columnLevel";
-      olapCubeState[axis] = field.value;
-      olapCubeState[levelKey] = cubeDimension(field.value)?.levels?.[0]?.id || "";
-      olapCubeState.drill = olapCubeState.drill.filter((item) => item.axis !== axis);
-      olapCubeState.rowPage = 1;
-      olapCubeState.columnPage = 1;
-      renderCubeBreadcrumbs();
-      return;
-    }
-    if (name === "cubeTimeLevel") olapCubeState.timeLevel = field.value;
-    if (name === "cubeMeasure") olapCubeState.measure = field.value;
-    if (name === "cubeBreakdown") {
-      olapCubeState.breakdown = field.value;
-      olapCubeState.breakdownLevel = cubeDimension(field.value)?.levels?.[0]?.id || "";
-    }
-    if (name === "sliceDimension" || name === "sliceLevel") {
-      olapCubeState.slice = null;
-      const form = field.closest("[data-cube-form]");
-      const dimensionId = form.elements.namedItem("sliceDimension").value;
-      const levelSelect = form.elements.namedItem("sliceLevel");
-      const levels = cubeDimension(dimensionId)?.levels || [];
-      const selectedLevel = name === "sliceLevel" ? levelSelect.value : levels[0]?.id || "";
-      fillCubeSelect(levelSelect, levels.map((item) => ({ value: item.id, label: item.label })), selectedLevel);
-      form.elements.namedItem("sliceValue").innerHTML = '<option value="">Choose a slice value</option>';
-      void loadCubeSliceOptions();
-      return;
-    }
-    if (field.matches("[data-cube-dice-dimension]")) updateCubeDiceCount();
   });
 
   root.addEventListener("change", async (event) => {
