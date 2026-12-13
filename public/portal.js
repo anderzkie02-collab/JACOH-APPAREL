@@ -20,6 +20,8 @@
   if (root) new MutationObserver(fitWorkspaceTables).observe(root, { childList: true, subtree: true });
   const api = window.JacohAPI;
   let dashboardData = null;
+  let orderHistoryPage = 1;
+  let salesHistoryPage = 1;
   let activityData = null;
   let activityFilters = { page: 1, search: "", module: "", role: "" };
   let activityRequestSequence = 0;
@@ -84,7 +86,7 @@
     customers: "Review customer history from completed store activity.",
     staff: "Manage Portal Users and Staff access.",
     products: "Review product listings.",
-    sales: "Record and review walk-in sales.",
+    sales: "Review online and in-store transactions.",
     profile: "Your account details.",
     "store-settings": "Store configuration.",
     inquiries: "Review customer messages and save a response.",
@@ -1102,25 +1104,75 @@
     return `<div class="sales-chart" role="img" aria-label="Daily revenue for the last seven days">${days.map((item) => `<div class="chart-column" title="${esc(item.key)} · ${money(item.amount)}"><span style="height:${Math.max(2, item.amount / max * 100)}%"></span><small>${item.label}</small></div>`).join("")}</div>`;
   }
   function orderRows(orders) {
-    if (!orders.length) return `<tr><td colspan="${dashboardData.orderColumnCount}" class="empty-table">No online orders match these filters.</td></tr>`;
+    if (!orders.length) return '<tr><td colspan="' + Number(dashboardData.orderColumnCount) + '" class="empty-table">No order and sales records match these filters.</td></tr>';
     return orders.map((order) => {
       const actions = (order.actions || []).map(action =>
-        `<button class="panel-link" type="button" data-action="${esc(action.action)}" data-id="${esc(order.id)}" ${action.nextStatus ? `data-next-status="${esc(action.nextStatus)}"` : ""} ${action.requiresTracking ? "data-requires-tracking=\"true\"" : ""}>${esc(action.label)}</button>`
+        '<button class="panel-link" type="button" data-action="' + esc(action.action) + '" data-id="' + esc(order.id) + '"' +
+        (action.nextStatus ? ' data-next-status="' + esc(action.nextStatus) + '"' : "") +
+        (action.requiresTracking ? ' data-requires-tracking="true"' : "") + '>' + esc(action.label) + '</button>'
       ).join("");
       const courier = order.logisticsName || "—";
-      const dateValue = new Intl.DateTimeFormat("en-CA").format(new Date(order.created_at));
-      return `<tr data-order-row data-status="${esc(order.adminStatusKey)}" data-courier="${esc(courier === "—" ? "" : courier)}" data-order-date="${esc(dateValue)}" data-search-row="${esc(`${order.id} ${order.customer_name} ${order.email || ""}`)}">
-        <td><strong class="table-id">${esc(order.id)}</strong></td>
-        <td>${esc(order.customer_name)}<small>${esc(order.email || "")}</small></td>
-        <td>${esc(date(order.created_at))}</td>
-        <td>${esc(courier)}</td>
-        <td>${esc(order.trackingNumber || "—")}</td>
-        <td>${esc(order.paymentLabel)}</td>
-        <td><span class="status-pill status-${esc(order.status)}">${esc(order.adminStatusLabel)}</span></td>
-        <td><strong>${money(order.total)}</strong></td>
-        <td>${actions ? `<details class="order-action-menu"><summary aria-label="Actions for order ${esc(order.id)}">ACTIONS</summary><div class="order-action-options">${actions}</div></details>` : "—"}</td>
-      </tr>`;
+      const dateValue = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(order.created_at));
+      const statusClass = order.statusClass || ("status-" + String(order.status || "placed"));
+      return '<tr data-order-row data-status="' + esc(order.adminStatusKey || "") + '" data-channel="' + esc(order.channelKey || "") +
+        '" data-year="' + esc(order.recordYear || "") + '" data-courier="' + esc(courier === "—" ? "" : courier) +
+        '" data-order-date="' + esc(dateValue) + '" data-search-row="' + esc([order.id, order.customer_name, order.email || "", order.channel || ""].join(" ")) + '">' +
+        '<td><strong class="table-id">' + esc(order.id) + '</strong></td>' +
+        '<td>' + esc(order.customer_name) + (order.email ? '<small>' + esc(order.email) + '</small>' : '') + '</td>' +
+        '<td>' + esc(order.channel || "Online") + '</td>' +
+        '<td>' + esc(date(order.created_at)) + '</td>' +
+        '<td>' + esc(courier) + '</td>' +
+        '<td>' + esc(order.trackingNumber || "—") + '</td>' +
+        '<td>' + esc(order.paymentMethodLabel || order.paymentLabel || "—") + '</td>' +
+        '<td><span class="status-pill ' + esc(statusClass) + '">' + esc(order.adminStatusLabel || order.statusLabel || order.status || "Recorded") + '</span></td>' +
+        '<td><strong>' + money(order.total) + '</strong></td>' +
+        '<td>' + (actions ? '<details class="order-action-menu"><summary aria-label="Actions for order ' + esc(order.id) + '">ACTIONS</summary><div class="order-action-options">' + actions + '</div></details>' : "—") + '</td>' +
+        '</tr>';
     }).join("");
+  }
+  function historyPagination(scope, page, total, pageSize) {
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    const from = total ? (page - 1) * pageSize + 1 : 0;
+    const to = Math.min(page * pageSize, total);
+    const label = scope === "orders" ? "Order records" : "Sales records";
+    return '<div class="panel-footnote" data-history-count="' + esc(scope) + '">Showing ' + from + '-' + to + ' of ' + new Intl.NumberFormat("en-PH").format(total) + '</div>' +
+      '<div class="order-filters" data-history-pages="' + esc(scope) + '" aria-label="' + esc(label) + ' pages">' +
+      '<button class="panel-link" type="button" data-history-page="' + esc(scope) + '" data-page="' + Math.max(1, page - 1) + '"' + (page <= 1 ? " disabled" : "") + '>PREVIOUS</button>' +
+      '<button class="panel-link" type="button" data-history-page="' + esc(scope) + '" data-page="' + Math.min(pages, page + 1) + '"' + (page >= pages ? " disabled" : "") + '>NEXT</button>' +
+      '</div>';
+  }
+  function filteredOrderRecords() {
+    const panel = root.querySelector("#orders");
+    if (!panel || !dashboardData) return [];
+    const term = (panel.querySelector('[name="orderSearch"]')?.value || "").trim().toLowerCase();
+    const status = panel.querySelector('[name="orderStatusFilter"]')?.value || "all";
+    const channel = panel.querySelector('[name="orderChannelFilter"]')?.value || "";
+    const year = panel.querySelector('[name="orderYearFilter"]')?.value || "";
+    const courier = panel.querySelector('[name="orderCourierFilter"]')?.value || "";
+    const orderDate = panel.querySelector('[name="orderDateFilter"]')?.value || "";
+    return (dashboardData.orders || []).filter((order) => {
+      const dateValue = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date(order.created_at));
+      const searchText = [order.id, order.customer_name, order.email || "", order.channel || ""].join(" ").toLowerCase();
+      return (status === "all" || order.adminStatusKey === status) &&
+        (!channel || order.channelKey === channel) &&
+        (!year || order.recordYear === year) &&
+        (!courier || (order.logisticsName || "") === courier) &&
+        (!orderDate || dateValue === orderDate) &&
+        searchText.includes(term);
+    });
+  }
+  function renderOrderHistoryPage() {
+    const panel = root.querySelector("#orders");
+    const body = panel?.querySelector("[data-order-record-rows]");
+    if (!panel || !body || !dashboardData) return;
+    const rows = filteredOrderRecords();
+    const pageSize = Number(dashboardData.historyPageSize);
+    const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+    orderHistoryPage = Math.min(Math.max(orderHistoryPage, 1), pageCount);
+    const start = (orderHistoryPage - 1) * pageSize;
+    body.innerHTML = orderRows(rows.slice(start, start + pageSize));
+    const pagination = panel.querySelector("[data-order-history-pagination]");
+    if (pagination) pagination.innerHTML = historyPagination("orders", orderHistoryPage, rows.length, pageSize);
   }
   function variantEditorRow(variant, defaults) {
     const value = { ...defaults, ...variant };
@@ -1208,32 +1260,74 @@
         '<td><button class="table-action" type="button" data-action="view-customer" data-id="' + esc(item.key) + '">VIEW ↗</button></td></tr>';
     }).join("");
   }
-  function salesPanel(data) {
-    const sales = Array.isArray(data.walkInSales) ? data.walkInSales : [];
-    const paymentFilters = [{ value: "", label: "All payment methods" }, ...(data.walkInPaymentFilters || [])];
-    const rows = sales.map((sale) => {
-      const saleDay = sale.createdAt
-        ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(sale.createdAt))
+  function salesRows(sales) {
+    if (!sales.length) return '<tr><td colspan="8" class="empty-table">No sales records match these filters.</td></tr>';
+    return sales.map((sale) => {
+      const saleDay = sale.created_at
+        ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(sale.created_at))
         : "";
-      const itemText = sale.items.map((item) => item.itemName + " · " + item.quantity).join(", ");
-      const searchable = [sale.saleId, sale.customerName].join(" ").toLowerCase();
-      return '<tr data-walk-in-sale-row data-sale-search="' + esc(searchable) + '" data-sale-date="' + esc(saleDay) + '" data-sale-payment="' + esc(sale.paymentMethod) + '">' +
-        '<td>' + esc(sale.saleId) + '</td><td>' + esc(sale.customerName) + '</td><td>' + esc(dateTime(sale.createdAt)) + '</td>' +
-        '<td>' + esc(itemText) + '</td><td>' + esc(sale.paymentLabel) + '</td><td>' + money(sale.total) + '</td>' +
-        '<td><button class="table-action" type="button" data-action="print-walk-in-sale" data-id="' + esc(sale.saleId) + '">PRINT ↗</button></td></tr>';
+      const searchable = [sale.id, sale.customer_name, sale.email || "", sale.channel].join(" ");
+      const action = sale.channelKey === "walk_in"
+        ? '<button class="table-action" type="button" data-action="print-walk-in-sale" data-id="' + esc(sale.id) + '">PRINT ↗</button>'
+        : "—";
+      return '<tr data-sale-row data-sale-search="' + esc(searchable) + '" data-sale-date="' + esc(saleDay) +
+        '" data-sale-year="' + esc(sale.recordYear || "") + '" data-sale-channel="' + esc(sale.channelKey || "") +
+        '" data-sale-payment="' + esc(sale.paymentMethodKey || "") + '">' +
+        '<td><strong>' + esc(sale.id) + '</strong></td><td>' + esc(sale.customer_name) + (sale.email ? '<small>' + esc(sale.email) + '</small>' : '') + '</td>' +
+        '<td>' + esc(dateTime(sale.created_at)) + '</td><td>' + esc(sale.itemsSummary || sale.items || "—") + '</td>' +
+        '<td>' + esc(sale.channel || "Online") + '</td><td>' + esc(sale.paymentMethodLabel || "—") + '</td>' +
+        '<td>' + money(sale.total) + '</td><td>' + action + '</td></tr>';
     }).join("");
+  }
+  function filteredSalesRecords() {
+    const panel = root.querySelector("#sales");
+    if (!panel || !dashboardData) return [];
+    const term = (panel.querySelector('[name="salesSearch"]')?.value || "").trim().toLowerCase();
+    const dateValue = (panel.querySelector('[name="salesDate"]')?.value || "");
+    const year = panel.querySelector('[name="salesYear"]')?.value || "";
+    const channel = panel.querySelector('[name="salesChannel"]')?.value || "";
+    const payment = panel.querySelector('[name="salesPayment"]')?.value || "";
+    return (dashboardData.salesHistory || []).filter((sale) => {
+      const saleDay = sale.created_at
+        ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(sale.created_at))
+        : "";
+      return (!term || [sale.id, sale.customer_name, sale.email || "", sale.channel].join(" ").toLowerCase().includes(term)) &&
+        (!dateValue || saleDay === dateValue) &&
+        (!year || sale.recordYear === year) &&
+        (!channel || sale.channelKey === channel) &&
+        (!payment || sale.paymentMethodKey === payment);
+    });
+  }
+  function renderSalesHistoryPage() {
+    const panel = root.querySelector("#sales");
+    const body = panel?.querySelector("[data-sales-history-rows]");
+    if (!panel || !body || !dashboardData) return;
+    const rows = filteredSalesRecords();
+    const pageSize = Number(dashboardData.historyPageSize);
+    const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+    salesHistoryPage = Math.min(Math.max(salesHistoryPage, 1), pageCount);
+    const start = (salesHistoryPage - 1) * pageSize;
+    body.innerHTML = salesRows(rows.slice(start, start + pageSize));
+    const pagination = panel.querySelector("[data-sales-history-pagination]");
+    if (pagination) pagination.innerHTML = historyPagination("sales", salesHistoryPage, rows.length, pageSize);
+  }
+  function salesPanel(data) {
+    const sales = Array.isArray(data.salesHistory) ? data.salesHistory : [];
+    const filters = data.salesHistoryFilters || {};
+    const pageSize = Number(data.historyPageSize);
+    const firstPage = sales.slice(0, pageSize);
     return '<section class="dashboard-panel table-panel module-panel" id="sales">' +
-      '<div class="panel-heading panel-heading-table"><div><div class="eyebrow">IN-STORE TRANSACTIONS</div><h2>WALK-IN SALES</h2><p class="panel-footnote">Record and review walk-in sales.</p></div>' +
+      '<div class="panel-heading panel-heading-table"><div><div class="eyebrow">SALES HISTORY</div><h2>SALES</h2></div>' +
       '<button class="panel-link" type="button" data-action="new-walk-in-sale">NEW WALK-IN SALE ↗</button></div>' +
       '<div class="product-catalog-filters">' +
-      formField("walkInSaleSearch", "SEARCH SALE ID OR CUSTOMER", { type: "search", required: false, placeholder: "Search sale ID or customer" }) +
-      formField("walkInSaleDate", "DATE", { type: "date", required: false }) +
-      selectField("walkInSalePayment", "PAYMENT METHOD", paymentFilters, "", false) +
-      '</div><div class="table-scroll"><table><thead><tr><th>SALE ID</th><th>CUSTOMER</th><th>DATE</th><th>ITEMS</th><th>PAYMENT</th><th>TOTAL</th><th>ACTION</th></tr></thead><tbody>' +
-      rows + '</tbody></table></div>' +
-      '<p class="empty-table" data-walk-in-sales-empty ' + (sales.length ? "hidden" : "") + '>' +
-      (sales.length ? "No walk-in sales match these filters." : "No walk-in sales recorded.") + '</p>' +
-      '<div class="panel-footnote">Walk-in sales are stored separately from customer online orders. ' + sales.length + ' records.</div></section>';
+      formField("salesSearch", "SEARCH TRANSACTION OR CUSTOMER", { type: "search", required: false, placeholder: "Transaction ID or customer" }) +
+      formField("salesDate", "DATE", { type: "date", required: false }) +
+      selectField("salesChannel", "CHANNEL", filters.channelOptions || [], "", false) +
+      selectField("salesYear", "YEAR", filters.yearOptions || [], "", false) +
+      selectField("salesPayment", "PAYMENT METHOD", filters.paymentOptions || [], "", false) +
+      '</div><div class="table-scroll"><table><thead><tr><th>TRANSACTION ID</th><th>CUSTOMER</th><th>DATE</th><th>ITEMS</th><th>CHANNEL</th><th>PAYMENT METHOD</th><th>TOTAL</th><th>ACTION</th></tr></thead><tbody data-sales-history-rows>' +
+      salesRows(firstPage) + '</tbody></table></div><div data-sales-history-pagination>' +
+      historyPagination("sales", 1, sales.length, pageSize) + '</div></section>';
   }
 
   function walkInSaleItemRow(selectedVariantId, quantityValue) {
@@ -1354,18 +1448,9 @@
     form.querySelectorAll("[data-remove-walk-in-sale-item]").forEach((button) => { button.disabled = rows.length <= 1; });
   }
 
-  function applyWalkInSaleFilters() {
-    const term = (root.querySelector('#sales [name="walkInSaleSearch"]')?.value || "").trim().toLowerCase();
-    const dateValue = root.querySelector('#sales [name="walkInSaleDate"]')?.value || "";
-    const payment = root.querySelector('#sales [name="walkInSalePayment"]')?.value || "";
-    const rows = [...root.querySelectorAll("[data-walk-in-sale-row]")];
-    rows.forEach((row) => {
-      row.hidden = (term && !row.dataset.saleSearch.includes(term)) ||
-        (dateValue && row.dataset.saleDate !== dateValue) ||
-        (payment && row.dataset.salePayment !== payment);
-    });
-    const empty = root.querySelector("[data-walk-in-sales-empty]");
-    if (empty) empty.hidden = rows.length > 0 && rows.some((row) => !row.hidden);
+  function applySalesFilters() {
+    salesHistoryPage = 1;
+    renderSalesHistoryPage();
   }
 
   function printWalkInSale(saleId) {
@@ -1994,16 +2079,19 @@ function dashboardSalesChart(values, periodLabel) {
       <main class="workspace-content"><div class="workspace-heading" id="overview"><div><div class="portal-kicker"><span></span> JACOH APPAREL — ${isOwner?"OWNER":"STAFF"}</div><h1>${isOwner?"DASHBOARD":"TODAY'S WORK"}</h1><p>${isOwner?"Your store activity at a glance.":esc(data.user.name)+" · today's staff work."}</p></div><button class="workspace-primary" type="button" data-action="jump-orders">VIEW ORDERS <span>↗</span></button></div><div class="transaction-sync-tools"><span data-sync-status role="status">Updated ${esc(dateTime(data.generatedAt))}</span></div><div id="workspace-message" class="portal-message" role="status" aria-live="polite"></div><div id="workspace-form-slot" class="workspace-form-slot" hidden></div><section id="global-search-results" class="dashboard-panel quick-panel" hidden></section>${isOwner ? ownerDashboardMarkup(data) : staffDashboardMarkup(data)}
       ${isOwner ? `<div class="dashboard-grid dashboard-grid-main" id="reports">${reportsPanelMarkup(ownerReportData)}</div>` : ""}
       ${salesPanel(data)}
-      <section class="dashboard-panel table-panel" id="orders">
-      <div class="panel-heading panel-heading-table"><div><div class="eyebrow">${isOwner?"ADMIN / ONLINE ORDERS":"STAFF / ONLINE ORDERS"}</div><h2>ONLINE ORDERS</h2></div></div>
-      <div class="product-catalog-filters">
-        <label class="workspace-form-field"><span>SEARCH ORDER ID OR CUSTOMER</span><input type="search" data-dashboard-search placeholder="Order ID or customer" aria-label="Search order ID or customer" /></label>
-        ${selectField("orderStatusFilter", "STATUS", data.orderStatusFilters || [], "all", false)}
-        ${selectField("orderCourierFilter", "COURIER", [{ value: "", label: "All couriers" }, ...(data.orderCourierOptions || [])], "", false)}
-        ${formField("orderDateFilter", "DATE", { type: "date", required: false })}
-      </div>
-      <div class="table-scroll"><table><thead><tr><th>ORDER ID</th><th>CUSTOMER</th><th>DATE</th><th>COURIER</th><th>TRACKING NUMBER</th><th>PAYMENT</th><th>STATUS</th><th>TOTAL</th><th>ACTIONS</th></tr></thead><tbody>${orderRows(data.orders)}</tbody></table></div>
-      <div class="panel-footnote">ORDERS AND INVENTORY UPDATE LIVE</div></section>
+             <section class="dashboard-panel table-panel" id="orders">
+       <div class="panel-heading panel-heading-table"><div><div class="eyebrow">PORTAL / ORDER RECORDS</div><h2>ORDERS & SALES RECORDS</h2></div></div>
+       <div class="product-catalog-filters">
+         <label class="workspace-form-field"><span>SEARCH ID OR CUSTOMER</span><input type="search" name="orderSearch" placeholder="Order or sale ID, customer" aria-label="Search order or sale ID or customer" /></label>
+         ${selectField("orderStatusFilter", "STATUS", data.orderStatusFilters || [], "all", false)}
+         ${selectField("orderChannelFilter", "CHANNEL", data.orderChannelOptions || [], "", false)}
+         ${selectField("orderYearFilter", "YEAR", data.orderYearOptions || [], "", false)}
+         ${selectField("orderCourierFilter", "COURIER", [{ value: "", label: "All couriers" }, ...(data.orderCourierOptions || [])], "", false)}
+         ${formField("orderDateFilter", "DATE", { type: "date", required: false })}
+       </div>
+       <div class="table-scroll"><table><thead><tr><th>ORDER / SALE ID</th><th>CUSTOMER</th><th>CHANNEL</th><th>DATE</th><th>COURIER</th><th>TRACKING NUMBER</th><th>PAYMENT METHOD</th><th>STATUS</th><th>TOTAL</th><th>ACTIONS</th></tr></thead><tbody data-order-record-rows>${orderRows(data.orders.slice(0, data.historyPageSize))}</tbody></table></div>
+       <div data-order-history-pagination>${historyPagination("orders", 1, data.orders.length, data.historyPageSize)}</div>
+       <div class="panel-footnote">Online orders and in-store transactions are shown in one date-sorted history.</div></section>
       ${productCatalogPanel(data)}${inventoryPanel(data)}
       ${isOwner ? `${customersPanel(data.customerDirectory || [], data.customerFilterOptions || {})}${inquiryPanel(data.inquiries || [], data.reviews || [], data.feedbackTabs || [])}` : ""}${ownerModules}${isOwner ? storeSettingsPanel(data.storeSettings, data.dailySalesSyncStatus) : ""}${placeholderPanels(data.access)}${profilePanel(data.access.profile, data.access.passwordPolicy)}
       <footer class="workspace-footer"><span>JACOH / OPERATIONS</span><span>LIVE DATABASE · ${esc(data.user.accountType.toUpperCase())} ACCOUNT</span><a href="/">BACK TO SHOP ↑</a></footer></main></div></div>`;
@@ -2107,16 +2195,7 @@ function dashboardSalesChart(values, periodLabel) {
   });
 
   function applyWorkspaceFilters() {
-    const term = (root.querySelector("[data-dashboard-search]")?.value || "").trim().toLowerCase();
-    const status = root.querySelector('#orders [name="orderStatusFilter"]')?.value || "all";
-    const courier = root.querySelector('#orders [name="orderCourierFilter"]')?.value || "";
-    const orderDate = root.querySelector('#orders [name="orderDateFilter"]')?.value || "";
-    root.querySelectorAll("[data-order-row]").forEach((row) => {
-      row.hidden = (status !== "all" && row.dataset.status !== status) ||
-        (courier && row.dataset.courier !== courier) ||
-        (orderDate && row.dataset.orderDate !== orderDate) ||
-        !row.dataset.searchRow.toLowerCase().includes(term);
-    });
+    renderOrderHistoryPage();
     const customerTerm = (root.querySelector('#customers [name="customerSearch"]')?.value || "").trim().toLowerCase();
     const customerStatus = root.querySelector('#customers [name="customerStatus"]')?.value || "";
     const customerType = root.querySelector('#customers [name="customerType"]')?.value || "";
@@ -2153,15 +2232,19 @@ function dashboardSalesChart(values, periodLabel) {
         inventoryFilters: Object.fromEntries(["inventorySearch","inventoryCategory","inventorySize","inventorySupplier","inventoryStatus","receiptSearch","receiptSupplier","receiptFrom","receiptTo","receiptSize"].map(name => [name, root.querySelector('#inventory [name="' + name + '"]')?.value || ""])),
         settingsTab: root.querySelector("[data-settings-tab].active")?.dataset.settingsTab || "profile",
         feedbackTab: root.querySelector("[data-feedback-tab].active")?.dataset.feedbackTab || "inquiries",
-        search: root.querySelector("[data-dashboard-search]")?.value || "",
+        search: root.querySelector('#orders [name="orderSearch"]')?.value || "",
         customerSearch: root.querySelector('#customers [name="customerSearch"]')?.value || "",
         customerStatus: root.querySelector('#customers [name="customerStatus"]')?.value || "",
         customerType: root.querySelector('#customers [name="customerType"]')?.value || "",
-        walkInSaleSearch: root.querySelector('#sales [name="walkInSaleSearch"]')?.value || "",
-        walkInSaleDate: root.querySelector('#sales [name="walkInSaleDate"]')?.value || "",
-        walkInSalePayment: root.querySelector('#sales [name="walkInSalePayment"]')?.value || "",
+        salesSearch: root.querySelector('#sales [name="salesSearch"]')?.value || "",
+        salesDate: root.querySelector('#sales [name="salesDate"]')?.value || "",
+        salesYear: root.querySelector('#sales [name="salesYear"]')?.value || "",
+        salesChannel: root.querySelector('#sales [name="salesChannel"]')?.value || "",
+        salesPayment: root.querySelector('#sales [name="salesPayment"]')?.value || "",
         customerProfileKey: root.querySelector("[data-customer-profile-slot]")?.dataset.customerKey || "",
         orderStatusFilter: root.querySelector('#orders [name="orderStatusFilter"]')?.value || "all",
+        orderChannelFilter: root.querySelector('#orders [name="orderChannelFilter"]')?.value || "",
+        orderYearFilter: root.querySelector('#orders [name="orderYearFilter"]')?.value || "",
         orderCourierFilter: root.querySelector('#orders [name="orderCourierFilter"]')?.value || "",
         orderDateFilter: root.querySelector('#orders [name="orderDateFilter"]')?.value || "",
         scroll: root.querySelector(".workspace-main")?.scrollTop || 0,
@@ -2178,7 +2261,7 @@ function dashboardSalesChart(values, periodLabel) {
         if (notificationPanel) notificationPanel.hidden = false;
         notificationButton?.setAttribute("aria-expanded", "true");
       }
-      const search = root.querySelector("[data-dashboard-search]");
+      const search = root.querySelector('#orders [name="orderSearch"]');
       if (search) search.value = state.search;
       const globalSearch = root.querySelector("[data-global-search]");
       if (globalSearch) globalSearch.value = state.globalSearch;
@@ -2186,11 +2269,11 @@ function dashboardSalesChart(values, periodLabel) {
         const field = root.querySelector('#customers [name="' + name + '"]');
         if (field) field.value = value;
       }
-      for (const [name, value] of Object.entries({ orderStatusFilter: state.orderStatusFilter, orderCourierFilter: state.orderCourierFilter, orderDateFilter: state.orderDateFilter })) {
+      for (const [name, value] of Object.entries({ orderStatusFilter: state.orderStatusFilter, orderChannelFilter: state.orderChannelFilter, orderYearFilter: state.orderYearFilter, orderCourierFilter: state.orderCourierFilter, orderDateFilter: state.orderDateFilter })) {
         const field = root.querySelector('#orders [name="' + name + '"]');
         if (field) field.value = value;
       }
-      for (const [name, value] of Object.entries({ walkInSaleSearch: state.walkInSaleSearch, walkInSaleDate: state.walkInSaleDate, walkInSalePayment: state.walkInSalePayment })) {
+      for (const [name, value] of Object.entries({ salesSearch: state.salesSearch, salesDate: state.salesDate, salesYear: state.salesYear, salesChannel: state.salesChannel, salesPayment: state.salesPayment })) {
         const field = root.querySelector('#sales [name="' + name + '"]');
         if (field && value) field.value = value;
       }
@@ -2208,7 +2291,7 @@ function dashboardSalesChart(values, periodLabel) {
       root.querySelector('[data-settings-tab="' + state.settingsTab + '"]')?.click();
       root.querySelector('[data-feedback-tab="' + state.feedbackTab + '"]')?.click();
       applyWorkspaceFilters();
-      applyWalkInSaleFilters();
+      applySalesFilters();
       if (state.globalSearch.trim().length >= 2) void searchAdminRecords(state.globalSearch);
       if (state.customerProfileKey && currentPanel === "customers") await openCustomerProfile(state.customerProfileKey);
       const main = root.querySelector(".workspace-main");
@@ -2442,6 +2525,18 @@ function dashboardSalesChart(values, periodLabel) {
   });
 
   root.addEventListener("click", async (event) => {
+    const historyPageButton = event.target.closest("[data-history-page]");
+    if (historyPageButton && !historyPageButton.disabled) {
+      const page = Number(historyPageButton.dataset.page) || 1;
+      if (historyPageButton.dataset.historyPage === "orders") {
+        orderHistoryPage = page;
+        renderOrderHistoryPage();
+      } else if (historyPageButton.dataset.historyPage === "sales") {
+        salesHistoryPage = page;
+        renderSalesHistoryPage();
+      }
+      return;
+    }
     const activityPage = event.target.closest("[data-activity-page]");
     if (activityPage) {
       if (dashboardData?.access.role !== "owner") { notify("Access denied", "workspace-message"); return; }
@@ -2511,7 +2606,7 @@ function dashboardSalesChart(values, periodLabel) {
             if (field) field.value = query;
             applyProductFilters();
           } else if (panelName === "orders") {
-            const field = root.querySelector('#orders [data-dashboard-search]');
+            const field = root.querySelector('#orders [name="orderSearch"]');
             if (field) field.value = query;
             applyWorkspaceFilters();
           }
@@ -2652,7 +2747,7 @@ function dashboardSalesChart(values, periodLabel) {
     if (event.target.closest("#product-catalog")) applyProductFilters();
     if (event.target.closest("#inventory")) applyInventoryFilters();
     if (event.target.closest("#customers")) applyWorkspaceFilters();
-    if (event.target.closest("#sales")) applyWalkInSaleFilters();
+    if (event.target.closest("#sales")) applySalesFilters();
     if (event.target.matches('[name="reportFrom"],[name="reportTo"],[name="reportBreakdown"]')) void loadOwnerReport();
     const saleForm = event.target.closest('[data-workspace-form="walk-in-sale"]');
     if (saleForm) updateWalkInSaleTotals(saleForm);
@@ -2662,7 +2757,7 @@ function dashboardSalesChart(values, periodLabel) {
       if (durationField) { const temporary = suspensionType.value === "temporary"; durationField.hidden = !temporary; durationField.querySelector("input").required = temporary; }
       return;
     }
-    if (event.target.closest("#orders")) applyWorkspaceFilters();
+    if (event.target.closest("#orders")) { orderHistoryPage = 1; applyWorkspaceFilters(); }
   });
   root.addEventListener("click", (event) => {
     const addWalkInSaleItem = event.target.closest("[data-add-walk-in-sale-item]");
@@ -2757,10 +2852,10 @@ function dashboardSalesChart(values, periodLabel) {
     if (event.target.closest("#product-catalog")) applyProductFilters();
     if (event.target.closest("#inventory")) applyInventoryFilters();
     if (event.target.matches('[name="variantStock"]')) updateProductStockTotal();
-    if (event.target.matches('[data-dashboard-search],[data-customer-account-search],#customers [name="customerSearch"],#orders [name="orderDateFilter"]')) applyWorkspaceFilters();
+    if (event.target.matches('[data-customer-account-search],#customers [name="customerSearch"],#orders [name="orderSearch"],#orders [name="orderDateFilter"]')) { orderHistoryPage = 1; applyWorkspaceFilters(); }
     const saleForm = event.target.closest('[data-workspace-form="walk-in-sale"]');
     if (saleForm) updateWalkInSaleTotals(saleForm);
-    if (event.target.closest("#sales")) applyWalkInSaleFilters();
+    if (event.target.closest("#sales")) applySalesFilters();
   });
   setInterval(() => { void checkDashboardChanges(); }, 5000);
   window.addEventListener("focus", () => { void checkDashboardChanges(); });
