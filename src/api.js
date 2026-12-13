@@ -79,10 +79,11 @@ function findCheckoutCourier(settings, value) {
     courier.name.toLowerCase() === requested || courier.id.toLowerCase() === requested
   ) || null;
 }
-const paymentChannelSettings = { gcash: "gcash", paymaya: "maya", card: "card", qrph: "bank_transfer" };
-const checkoutPaymentLabels = { gcash: "GCash", paymaya: "Maya", card: "Card", qrph: "Bank Transfer" };
+const paymentChannelSettings = { gcash: "gcash", paymaya: "maya", card: "card" };
+const checkoutPaymentLabels = { gcash: "GCash", paymaya: "Maya", card: "Card" };
 function checkoutPaymentMethods(settings, configuration) {
   return (configuration.methods || []).filter((method) => {
+    if (method === "qrph") return settings.payments?.qrph === true || settings.payments?.bank_transfer === true;
     const setting = paymentChannelSettings[method];
     return Boolean(setting && settings.payments?.[setting] === true);
   });
@@ -1102,7 +1103,7 @@ async function dispatchApi(request, response, url, pool) {
     const methods = configuration.enabled ? checkoutPaymentMethods(settings, configuration) : [];
     return json(response, 200, {
       enabled: methods.length > 0, mode: configuration.mode, testMode: configuration.testMode,
-      methods, labels: { ...configuration.labels, ...checkoutPaymentLabels },
+      methods, labels: { ...configuration.labels, ...checkoutPaymentLabels, qrph: settings.payments?.qrph === true ? "QR Ph" : "Bank Transfer" },
       cashOnDeliveryEnabled: settings.payments?.cash_on_delivery === true,
       logisticsOptions: checkoutCourierOptions(settings),
       freeDeliveryMinimum: Number(settings.receipt?.freeShippingMinimum) || 0

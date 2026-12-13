@@ -1864,7 +1864,7 @@
   function placeholderPanels(access) {
     return access.menu.filter(item => item.placeholder && item.id !== "store-settings").map(item => `<section class="dashboard-panel table-panel module-panel" id="${esc(item.id)}"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">JACOH / OPERATIONS</div><h2>${esc(item.label)}</h2></div></div><p class="empty-table">${esc(item.placeholder)}</p></section>`).join("");
   }
-  const paymentNames = { cash: "Cash", cash_on_delivery: "Cash on Delivery", gcash: "GCash", maya: "Maya", card: "Card", bank_transfer: "Bank Transfer" };
+  const paymentNames = { cash: "Cash", cash_on_delivery: "Cash on Delivery", gcash: "GCash", maya: "Maya", card: "Card", bank_transfer: "Bank Transfer", qrph: "QR Ph" };
   const settingsFields = (name, value, options = "") => `<label class="auth-field">${name}<input name="${value[0]}" value="${esc(value[1])}" ${options} /></label>`;
   function storeSettingsPanel(settings, syncStatus) {
     const profile = settings.profile, receipt = settings.receipt;

@@ -1,8 +1,8 @@
 const { writeActivity } = require("./activity");
-const PAYMENT_KEYS = ["cash", "cash_on_delivery", "gcash", "maya", "card", "bank_transfer"];
+const PAYMENT_KEYS = ["cash", "cash_on_delivery", "gcash", "maya", "card", "bank_transfer", "qrph"];
 const defaults = {
   profile: { businessName: "JACOH Apparel", tagline: "", address: "", phone: "", email: "", status: "Active" },
-  payments: { cash: true, cash_on_delivery: true, gcash: true, maya: true, card: false, bank_transfer: false },
+  payments: { cash: true, cash_on_delivery: true, gcash: true, maya: true, card: false, bank_transfer: false, qrph: true },
   couriers: [
     { name: "Flash Express", shippingFee: 120, estimatedDays: 3 },
     { name: "Ninja Van", shippingFee: 120, estimatedDays: 3 },
