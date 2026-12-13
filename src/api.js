@@ -9,6 +9,7 @@ const paymongo = require("./paymongo");
 const productData = require("../db/products");
 const customerDirectoryData = require("../db/customer-directory");
 const walkInSalesData = require("../db/walk-in-sales");
+const salesHistoryData = require("../db/sales-history");
 let inventoryData;
 function inventoryDataLayer() {
   if (!inventoryData) inventoryData = require("../db/inventory");
@@ -243,7 +244,7 @@ function transactionCondition(scope, alias = "o") {
   return alias + ".id " + (scope === "demo" ? "LIKE" : "NOT LIKE") + " 'JH-TEST-%'";
 }
 
-async function scopedOrderRows(pool, user, limit = 100, transactionScope = null) {
+async function scopedOrderRows(pool, user, limit = 5000, transactionScope = null) {
   const teamWide = sharesStoreData(user);
   const params = teamWide ? [] : [user.id];
   const scope = (teamWide ? "" : " AND oi.seller_id=?") + (transactionScope ? " AND " + transactionCondition(transactionScope) : "");
@@ -254,7 +255,7 @@ async function scopedOrderRows(pool, user, limit = 100, transactionScope = null)
        SUM(oi.quantity) item_quantity
      FROM orders o JOIN customers c ON c.id=o.customer_id JOIN order_items oi ON oi.order_id=o.id
      WHERE 1=1${scope} GROUP BY o.id,o.status,o.payment_method,o.payment_status,o.logistics_provider,o.courier_name,o.tracking_number,o.subtotal,o.delivery_fee,o.total,o.created_at,c.full_name,c.email,c.phone,c.address,c.city,c.postal_code
-     ORDER BY o.created_at DESC LIMIT ${Math.min(200, Math.max(1, Number(limit) || 100))}`,
+     ORDER BY o.created_at DESC LIMIT ${Math.min(5000, Math.max(1, Number(limit) || 5000))}`,
     params
   );
   return rows.map((row) => {
@@ -265,6 +266,7 @@ async function scopedOrderRows(pool, user, limit = 100, transactionScope = null)
       logisticsName: displayCourier, courierName: displayCourier,
       trackingNumber: row.trackingNumber || "", total: Number(row.total), itemQuantity: Number(row.item_quantity),
       paymentLabel: row.paymentMethod === "cash_on_delivery" ? "COD · DUE ON DELIVERY" : row.paymentStatus === "paid" ? "PAID ONLINE" : "PAYMENT PENDING",
+      paymentMethodLabel: row.paymentMethod === "cash_on_delivery" ? "Cash on delivery" : row.paymentMethod === "paymongo" ? "Online payment" : String(row.paymentMethod || "Online payment"),
       actions: adminOrderActions(row.status)
     };
   });
@@ -294,7 +296,7 @@ const REPORT_GROUP_EXPRESSIONS = {
   color: { key: "color", label: "color", group: "color" }
 };
 function completedSalesCteSql() {
-  return "WITH completed_sale_lines AS (SELECT * FROM public.jacoh_completed_sale_lines), completed_sales AS (" +
+  return "WITH completed_sale_lines AS (SELECT transaction_id,created_at,channel,CASE WHEN channel='Walk-in' THEN 'cash' ELSE payment_method END payment_method,courier,product_id,product_name,category,size,color,units_sold,revenue,gross_profit FROM public.jacoh_completed_sale_lines), completed_sales AS (" +
     " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue," +
     " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold" +
     " FROM completed_sale_lines GROUP BY transaction_id,created_at,channel,payment_method,courier)";
@@ -562,7 +564,7 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
   ]);
   const ownerOnly = roleOf(user) === "owner";
   const [orders, customerResultRows, customerDirectoryResult] = await Promise.all([
-    scopedOrderRows(pool, user, 100, transactionScope),
+    scopedOrderRows(pool, user, 5000, transactionScope),
     privateAccess
       ? pool.execute(ownerAccess
         ? "SELECT c.id,c.full_name name,c.email,c.phone,COUNT(DISTINCT o.id) orderCount,COALESCE(SUM(o.total),0) lifetimeSpend,MAX(o.created_at) lastOrder FROM customers c JOIN orders o ON o.customer_id=c.id WHERE o.status<>'cancelled' AND o.payment_status IN ('paid','due_on_delivery') AND " + transactionCondition(transactionScope) + " GROUP BY c.id ORDER BY lastOrder DESC LIMIT 200"
@@ -648,6 +650,8 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     dailyRevenuePromise
   ]);
   const [dailyRevenue] = dailyRevenueResult;
+  const transactionHistory = salesHistoryData.combineRecords(orders, walkInSalesWorkspace.walkInSales);
+  const historyFilters = salesHistoryData.buildFilters(transactionHistory);
   const dashboardAlerts = (inventory.inventoryVariants || []).filter(item => item.status === "Low Stock" || item.status === "Out of Stock").map(item => ({
     productId: item.productId, productName: item.productName, variantId: item.variantId, sku: item.sku,
     color: item.color, size: item.size, remaining: Number(item.stock), status: item.status,
@@ -687,9 +691,11 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     dashboardAlerts, inventoryAlertCount: dashboardAlerts.length,
     productOptions: productData.PRODUCT_OPTIONS,
     productCategories: [...new Set([...productData.CATEGORIES, ...cleanProducts.map(p => p.category), ...archivedProducts.map(p => p.category)])].sort(),
-    products: cleanProducts, archivedProducts, lowStock: cleanProducts.filter((product) => product.stock <= storeSettings.receipt.lowStockThreshold), orders,
-    orderStatusFilters: [{ value: "all", label: "All statuses" }, ...adminOrderStatusGroups.map(({ value, label }) => ({ value, label }))],
-    orderColumnCount: 9, orderTrackingNumberMaxLength: 120,
+    products: cleanProducts, archivedProducts, lowStock: cleanProducts.filter((product) => product.stock <= storeSettings.receipt.lowStockThreshold), orders: transactionHistory, salesHistory: transactionHistory,
+    orderStatusFilters: [{ value: "all", label: "All statuses" }, ...adminOrderStatusGroups.map(({ value, label }) => ({ value, label })), { value: "walk_in_sale", label: "Recorded sale" }],
+    orderChannelOptions: historyFilters.channelOptions, orderYearOptions: historyFilters.yearOptions,
+    salesHistoryFilters: historyFilters, historyPageSize: salesHistoryData.PAGE_SIZE,
+    orderColumnCount: 10, orderTrackingNumberMaxLength: 120,
     orderCourierOptions: [...new Set([...(storeSettings.couriers || []).map(courier => courier.name), ...orders.map(order => order.logisticsName).filter(Boolean)])].map(name => ({ value: name, label: name })),
     lowStockThreshold: storeSettings.receipt.lowStockThreshold,
     storeSettings: privateAccess ? storeSettings : undefined,
@@ -1578,7 +1584,14 @@ async function dispatchApi(request, response, url, pool) {
     }
   }
   if (method === "GET" && route === "/api/dashboard") return json(response, 200, await dashboard(pool, user, "all", url.searchParams.get("period") || "today"));
-  if (method === "GET" && route === "/api/orders") return json(response, 200, { orders: await scopedOrderRows(pool, user, 100, "all") });
+  if (method === "GET" && route === "/api/orders") {
+    const [onlineOrders, settings] = await Promise.all([
+      scopedOrderRows(pool, user, 5000, "all"),
+      readStoreSettings(pool)
+    ]);
+    const walkInWorkspace = await walkInSalesData.loadWorkspaceData(pool, settings);
+    return json(response, 200, { orders: salesHistoryData.combineRecords(onlineOrders, walkInWorkspace.walkInSales) });
+  }
   if (method === "GET" && route === "/api/customers") {
     if (user.account_type !== "owner") return fail(response, 403, "Owner access is required.", "forbidden");
     const data = await dashboard(pool, user, "all");
