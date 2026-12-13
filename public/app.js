@@ -61,8 +61,8 @@ let products = [
   }
 ];
 
-const FREE_DELIVERY = 3500;
-const DELIVERY_FEE = 120;
+let FREE_DELIVERY = 3500;
+let DELIVERY_FEE = 120;
 const money = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 });
 const formatMoney = (amount) => money.format(amount).replace("PHP", "₱").replace(/\s/g, "");
 function newCheckoutReference() {
@@ -772,6 +772,7 @@ async function openCheckout() {
     return;
   }
   if (!isCustomer()) { showToast("Staff accounts cannot place orders. Sign in with a customer account to check out."); return; }
+  if (!await loadOnlinePaymentOptions()) { showToast("Checkout settings could not be loaded. Please try again."); return; }
   closeCart();
   renderCheckout();
   prefillCheckout();
@@ -785,13 +786,19 @@ function closeCheckout() {
   document.body.classList.remove("overlay-open", "checkout-open");
 }
 
+function selectedDeliveryFee() {
+  const selected = document.querySelector('#checkout-form input[name="logistics"]:checked');
+  const fee = Number(selected?.dataset.shippingFee);
+  return Number.isFinite(fee) && fee >= 0 ? fee : DELIVERY_FEE;
+}
+
 function renderCheckout() {
   document.getElementById("checkout-items").innerHTML = state.cart.filter((item) => productById(item.id)).map((item) => {
     const product = productById(item.id);
     return `<div class="checkout-line"><div class="checkout-thumb"><img class="variant-product-image" data-fallback-src="${escapeHTML(product.image || "")}" src="${escapeHTML(imageForColor(product, item.color))}" alt="${escapeHTML(product.name)} — ${escapeHTML(item.color)}" /><span>${item.quantity}</span></div><div><strong>${escapeHTML(product.name)}</strong><small>${escapeHTML(item.color)} / ${escapeHTML(item.size)}</small></div><b>${formatMoney(product.price * item.quantity)}</b></div>`;
   }).join("");
   const sum = subtotal();
-  const delivery = sum >= FREE_DELIVERY ? 0 : DELIVERY_FEE;
+  const delivery = sum >= FREE_DELIVERY ? 0 : selectedDeliveryFee();
   document.getElementById("checkout-count").textContent = String(cartCount()).padStart(2, "0");
   document.getElementById("checkout-subtotal").textContent = formatMoney(sum);
   document.getElementById("checkout-delivery").textContent = delivery === 0 ? "FREE" : formatMoney(delivery);
@@ -991,29 +998,73 @@ async function handlePaymentReturn(returnState) {
 
 async function loadOnlinePaymentOptions() {
   const choices = document.getElementById("online-payment-choices");
-  if (!choices) return;
+  const courierChoices = document.getElementById("logistics-options");
+  const codChoice = document.getElementById("cash-on-delivery-choice");
+  const status = document.getElementById("checkout-options-message");
+  if (!choices || !courierChoices) return false;
   choices.hidden = true;
+  courierChoices.innerHTML = "";
+  if (codChoice) codChoice.hidden = true;
+  if (status) { status.hidden = true; status.textContent = ""; }
   try {
     const options = await window.JacohAPI.request("/api/payments/options");
-    if (!options.enabled) return;
+    const couriers = Array.isArray(options.logisticsOptions) ? options.logisticsOptions : [];
+    courierChoices.innerHTML = couriers.map((courier, index) => {
+      const fee = Number(courier.shippingFee) || 0;
+      const days = Number(courier.estimatedDays) || 0;
+      const deliveryCopy = fee === 0 ? "Free shipping" : `Shipping ${formatMoney(fee)}`;
+      return `<label class="payment-choice"><input type="radio" name="logistics" value="${escapeHTML(courier.id)}" data-shipping-fee="${fee}" ${index === 0 ? "checked" : ""} /><span class="radio-dot"></span><span><strong>${escapeHTML(courier.name)}</strong><small>${escapeHTML(deliveryCopy + " · Estimated " + days + (days === 1 ? " day" : " days"))}</small></span></label>`;
+    }).join("");
+    FREE_DELIVERY = Math.max(0, Number(options.freeDeliveryMinimum ?? FREE_DELIVERY));
+    DELIVERY_FEE = Math.max(0, Number(couriers[0]?.shippingFee ?? DELIVERY_FEE));
+    if (codChoice) codChoice.hidden = options.cashOnDeliveryEnabled !== true;
+    const methods = options.enabled && Array.isArray(options.methods) ? options.methods : [];
     const descriptions = {
       gcash: "Continue to GCash checkout",
       paymaya: "Continue to Maya checkout",
-      qrph: "QR Ph for participating bank and e-wallet apps"
+      card: "Continue to card checkout",
+      qrph: "Pay through QR Ph with a participating bank or e-wallet app"
     };
-    choices.innerHTML = (options.methods || []).map((method) => {
+    const note = options.testMode ? "TEST MODE — use the PayMongo simulator; no money charged. " : "";
+    choices.innerHTML = methods.map((method) => {
       const label = options.labels?.[method] || method;
       const description = descriptions[method] || "Continue to secure checkout";
-      const note = options.testMode ? "TEST MODE — use the PayMongo simulator; no money charged. " : "";
       return `<label class="payment-choice"><input type="radio" name="payment" value="paymongo" data-payment-channel="${escapeHTML(method)}" /><span class="radio-dot"></span><span><strong>${escapeHTML(label)}</strong><small>${escapeHTML(note + description)}</small></span><b>↗</b></label>`;
     }).join("");
     choices.hidden = !choices.querySelector('input[name="payment"]');
+    const form = document.getElementById("checkout-form");
+    const codInput = codChoice?.querySelector('input[name="payment"]');
+    const firstOnline = choices.querySelector('input[name="payment"]');
+    if (options.cashOnDeliveryEnabled === true && codInput) codInput.checked = true;
+    else if (firstOnline) firstOnline.checked = true;
+    const codNote = document.getElementById("cod-penalty-note");
+    if (codNote) codNote.hidden = !codInput?.checked;
+    const hasPayment = options.cashOnDeliveryEnabled === true || Boolean(firstOnline);
+    if (status && !couriers.length) {
+      status.textContent = "No couriers are currently available. Please contact the store.";
+      status.hidden = false;
+    } else if (status && !hasPayment) {
+      status.textContent = "No payment methods are currently available. Please contact the store.";
+      status.hidden = false;
+    }
+    const submit = form?.querySelector('[type="submit"]');
+    if (submit) submit.disabled = !couriers.length || !hasPayment;
+    const shippingFoot = document.getElementById("checkout-shipping-foot");
+    if (shippingFoot) shippingFoot.textContent = FREE_DELIVERY > 0
+      ? `FREE DELIVERY ON ORDERS OVER ${formatMoney(FREE_DELIVERY)}`
+      : "FREE DELIVERY ON ALL ORDERS";
+    renderCart();
+    return true;
   } catch {
-    choices.hidden = true;
+    if (status) { status.textContent = "Checkout options could not be loaded. Please try again."; status.hidden = false; }
+    const submit = document.getElementById("checkout-form")?.querySelector('[type="submit"]');
+    if (submit) submit.disabled = true;
+    return false;
   }
 }
 
 document.getElementById("checkout-form").addEventListener("change", (event) => {
+  if (event.target.matches('input[name="logistics"]')) { renderCheckout(); return; }
   if (!event.target.matches('input[name="payment"]')) return;
   const online = event.target.value === "paymongo";
   const codNote = document.getElementById("cod-penalty-note");

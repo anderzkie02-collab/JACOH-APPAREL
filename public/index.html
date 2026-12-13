@@ -167,7 +167,7 @@
         <div class="checkout-form-column">
           <div class="eyebrow">ALMOST YOURS</div>
           <h1 id="checkout-title">CHECK<br /><em>OUT.</em></h1>
-          <p class="checkout-demo-note"><span>CASH ON DELIVERY</span> Your order is saved for fulfillment. Place one Seller's products per checkout.</p>
+          <p class="checkout-demo-note"><span>PAYMENT OPTIONS</span> Choose from the methods enabled by the store. Place one Seller's products per checkout.</p>
           <form id="checkout-form">
             <fieldset>
               <legend>01 / CONTACT</legend>
@@ -189,18 +189,13 @@
             </fieldset>
             <fieldset class="logistics-fieldset">
               <legend>03 / LOGISTICS PARTNER</legend>
-              <div class="logistics-options">
-                <label class="payment-choice"><input type="radio" name="logistics" value="jnt" checked /><span class="radio-dot"></span><span><strong>J&amp;T EXPRESS</strong><small>Third-party courier</small></span></label>
-                <label class="payment-choice"><input type="radio" name="logistics" value="lbc" /><span class="radio-dot"></span><span><strong>LBC EXPRESS</strong><small>Third-party courier</small></span></label>
-                <label class="payment-choice"><input type="radio" name="logistics" value="flash" /><span class="radio-dot"></span><span><strong>FLASH EXPRESS</strong><small>Third-party courier</small></span></label>
-                <label class="payment-choice"><input type="radio" name="logistics" value="ninjavan" /><span class="radio-dot"></span><span><strong>NINJA VAN</strong><small>Third-party courier</small></span></label>
-                <label class="payment-choice"><input type="radio" name="logistics" value="lalamove" /><span class="radio-dot"></span><span><strong>LALAMOVE</strong><small>Third-party courier</small></span></label>
-              </div>
+              <div class="logistics-options" id="logistics-options" aria-live="polite"></div>
             </fieldset>
             <fieldset>
               <legend>04 / PAYMENT</legend>
-              <label class="payment-choice"><input type="radio" name="payment" value="cash_on_delivery" checked /><span class="radio-dot"></span><span><strong>CASH ON DELIVERY</strong><small>Pay your courier upon delivery</small></span><b>₱</b></label>
+              <label class="payment-choice" id="cash-on-delivery-choice" hidden><input type="radio" name="payment" value="cash_on_delivery" checked /><span class="radio-dot"></span><span><strong>CASH ON DELIVERY</strong><small>Pay your courier upon delivery</small></span><b>₱</b></label>
               <div id="online-payment-choices" hidden></div>
+              <p class="privacy-note" id="checkout-options-message" role="status" hidden></p>
             </fieldset>
             <div class="checkout-error" id="checkout-message" role="alert" hidden></div>
             <button class="solid-button place-order" type="submit">PLACE ORDER <span>↗</span></button>
@@ -216,7 +211,7 @@
             <div class="summary-row"><span>DELIVERY</span><strong id="checkout-delivery">₱0</strong></div>
             <div class="summary-row total-row"><span>TOTAL</span><strong id="checkout-total">₱0</strong></div>
           </div>
-          <p class="checkout-summary-foot">FREE TALISAY CITY DELIVERY ON ORDERS OVER ₱3,500</p>
+          <p class="checkout-summary-foot" id="checkout-shipping-foot"></p>
         </aside>
       </div>
     </section>

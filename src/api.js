@@ -22,8 +22,6 @@ const { roleOf, workspaceAccess, canCallAdminApi, ADMIN_PASSWORD_POLICY } = requ
 const { phoneNumber, deliveryAddress } = require("./customer-address");
 const olapCube = require("./olap-cube");
 
-const freeDelivery = 3500;
-const deliveryFee = 120;
 const MAX_ADMIN_PROFILE_PHOTO_BYTES = 2 * 1024 * 1024;
 const validStatuses = new Set(["awaiting_payment", "to_pack", "processing", "ready_to_ship", "out_for_delivery", "completed", "cancelled"]);
 const transitions = {
@@ -51,12 +49,44 @@ function adminOrderActions(status) {
   if (!["out_for_delivery", "completed", "cancelled"].includes(status)) actions.push({ action: "edit-order-delivery", label: "CHANGE COURIER" });
   return actions;
 }
-// Third-party logistics partners a customer can choose from. Edit this list to add or remove couriers.
-const logisticsProviders = [
+// Keep legacy IDs for displaying existing orders. New customer choices come from Owner Store Settings.
+const legacyLogisticsProviders = [
   { id: "jnt", name: "J&T Express" }, { id: "lbc", name: "LBC Express" }, { id: "flash", name: "Flash Express" },
   { id: "ninjavan", name: "Ninja Van" }, { id: "lalamove", name: "Lalamove" }
 ];
-const logisticsName = (id) => logisticsProviders.find((item) => item.id === id)?.name || "";
+const logisticsName = (value) => {
+  const provider = String(value || "").trim();
+  if (!provider) return "";
+  return legacyLogisticsProviders.find((item) => item.id.toLowerCase() === provider.toLowerCase())?.name || provider;
+};
+function courierOptionId(name) {
+  const value = String(name || "").trim();
+  const legacy = legacyLogisticsProviders.find((item) => item.name.toLowerCase() === value.toLowerCase());
+  if (legacy) return legacy.id;
+  const slug = value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "courier";
+  const suffix = crypto.createHash("sha256").update(value.toLowerCase()).digest("hex").slice(0, 8);
+  return slug + "-" + suffix;
+}
+function checkoutCourierOptions(settings) {
+  return (Array.isArray(settings?.couriers) ? settings.couriers : []).map((courier) => ({
+    id: courierOptionId(courier.name), name: String(courier.name),
+    shippingFee: Number(courier.shippingFee) || 0, estimatedDays: Number(courier.estimatedDays) || 0
+  }));
+}
+function findCheckoutCourier(settings, value) {
+  const requested = String(value || "").trim().toLowerCase();
+  return checkoutCourierOptions(settings).find((courier) =>
+    courier.name.toLowerCase() === requested || courier.id.toLowerCase() === requested
+  ) || null;
+}
+const paymentChannelSettings = { gcash: "gcash", paymaya: "maya", card: "card", qrph: "bank_transfer" };
+const checkoutPaymentLabels = { gcash: "GCash", paymaya: "Maya", card: "Card", qrph: "Bank Transfer" };
+function checkoutPaymentMethods(settings, configuration) {
+  return (configuration.methods || []).filter((method) => {
+    const setting = paymentChannelSettings[method];
+    return Boolean(setting && settings.payments?.[setting] === true);
+  });
+}
 // Automatic penalty: a cash-on-delivery order cancelled while out for delivery suspends the customer's account.
 const AUTO_SUSPENSION_MONTHS = 3;
 const CUSTOMER_CANCELLABLE = ["to_pack", "processing", "ready_to_ship", "out_for_delivery"];
@@ -939,7 +969,7 @@ async function expirePendingPaymongoOrders(pool) {
 
 async function loadOrderReceipt(database, orderId) {
   const [orderRows] = await database.execute(
-    `SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,o.paid_at paidAt,o.logistics_provider logisticsProvider,o.subtotal,o.delivery_fee deliveryFee,o.total,
+    `SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,o.paid_at paidAt,o.logistics_provider logisticsProvider,o.courier_name courierName,o.subtotal,o.delivery_fee deliveryFee,o.total,
        o.delivery_notes deliveryNotes,o.created_at createdAt,COALESCE(rd.customer_name,c.full_name) customerName,
        COALESCE(rd.customer_email,c.email) email,COALESCE(rd.customer_phone,c.phone) phone,
        COALESCE(rd.delivery_address,c.address) address,COALESCE(rd.delivery_city,c.city) city,
@@ -961,7 +991,7 @@ async function loadOrderReceipt(database, orderId) {
     paymentStatus: order.paymentStatus,
     paidAt: order.paidAt || null,
     logisticsProvider: order.logisticsProvider || "",
-    logisticsName: logisticsName(order.logisticsProvider),
+    logisticsName: order.courierName || logisticsName(order.logisticsProvider),
     createdAt: order.createdAt,
     customer: { name: order.customerName, email: order.email, phone: order.phone },
     delivery: { address: order.address, city: order.city, postalCode: order.postalCode, notes: order.deliveryNotes || "" },
@@ -1067,8 +1097,16 @@ async function dispatchApi(request, response, url, pool) {
   const route = url.pathname;
   const method = request.method;
   if (method === "GET" && route === "/api/payments/options") {
+    const settings = await readStoreSettings(pool);
     const configuration = paymongo.paymentConfiguration();
-    return json(response, 200, { enabled: configuration.enabled, mode: configuration.mode, testMode: configuration.testMode, methods: configuration.methods, labels: configuration.labels });
+    const methods = configuration.enabled ? checkoutPaymentMethods(settings, configuration) : [];
+    return json(response, 200, {
+      enabled: methods.length > 0, mode: configuration.mode, testMode: configuration.testMode,
+      methods, labels: { ...configuration.labels, ...checkoutPaymentLabels },
+      cashOnDeliveryEnabled: settings.payments?.cash_on_delivery === true,
+      logisticsOptions: checkoutCourierOptions(settings),
+      freeDeliveryMinimum: Number(settings.receipt?.freeShippingMinimum) || 0
+    });
   }
   if (method === "POST" && route === "/api/webhooks/paymongo") {
     const rawBody = await readBuffer(request, 1024 * 1024);
@@ -1298,16 +1336,26 @@ async function dispatchApi(request, response, url, pool) {
     const notes = text(body.notes || "", 500, "Delivery notes", false);
     const clientReference = text(body.idempotencyKey, 64, "Checkout reference");
     if (!/^[A-Za-z0-9-]{16,64}$/.test(clientReference)) return fail(response, 400, "Refresh checkout and try again.", "invalid_checkout_reference");
+    const settings = await readStoreSettings(pool);
+    const paymentConfiguration = paymongo.paymentConfiguration();
+    const availablePaymentMethods = paymentConfiguration.enabled ? checkoutPaymentMethods(settings, paymentConfiguration) : [];
     const paymentMethod = String(body.paymentMethod || "cash_on_delivery");
     if (!["cash_on_delivery", "paymongo"].includes(paymentMethod)) return fail(response, 400, "Choose an available payment method.", "payment_unavailable");
-    if (paymentMethod === "paymongo" && !paymongo.paymentConfiguration().enabled) return fail(response, 503, "Online checkout is not configured yet. Choose cash on delivery or try again later.", "payment_unavailable");
-    const paymentChannel = paymentMethod === "paymongo" && body.paymentChannel
-      ? String(body.paymentChannel).trim().toLowerCase() : null;
-    if (paymentChannel !== null && !paymongo.paymentConfiguration().methods.includes(paymentChannel)) {
-      return fail(response, 400, "Choose an available online payment option.", "payment_unavailable");
+    if (paymentMethod === "cash_on_delivery" && settings.payments?.cash_on_delivery !== true) {
+      return fail(response, 400, "Cash on delivery is not currently available. Choose an enabled payment option.", "payment_unavailable");
     }
-    const logisticsProvider = body.logisticsProvider === undefined || body.logisticsProvider === null || body.logisticsProvider === "" ? null : String(body.logisticsProvider);
-    if (logisticsProvider !== null && !logisticsProviders.some((item) => item.id === logisticsProvider)) return fail(response, 400, "Choose one of the available logistics providers.", "invalid_logistics");
+    if (paymentMethod === "paymongo" && (!paymentConfiguration.enabled || !availablePaymentMethods.length)) {
+      return fail(response, 503, "Online checkout is not configured for an enabled payment option. Choose cash on delivery or try again later.", "payment_unavailable");
+    }
+    let paymentChannel = paymentMethod === "paymongo" && body.paymentChannel
+      ? String(body.paymentChannel).trim().toLowerCase() : null;
+    if (paymentMethod === "paymongo" && !paymentChannel) paymentChannel = availablePaymentMethods[0];
+    if (paymentChannel !== null && !availablePaymentMethods.includes(paymentChannel)) {
+      return fail(response, 400, "Choose an online payment option enabled in Store Settings.", "payment_unavailable");
+    }
+    const selectedCourier = findCheckoutCourier(settings, body.logisticsProvider);
+    if (!selectedCourier) return fail(response, 400, "Choose a courier enabled in Store Settings > Delivery.", "invalid_logistics");
+    const logisticsProvider = selectedCourier.id;
     if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30 || body.items.some((item) => !item || typeof item !== "object" || Array.isArray(item))) return fail(response, 400, "Your bag is empty or invalid.", "invalid_cart");
     const lines = body.items.map((item) => ({ id: text(item.id, 64, "Product"), size: text(item.size, 24, "Size"), color: text(item.color, 64, "Color"), quantity: Number(item.quantity) }));
     if (lines.some((item) => !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 10)) return fail(response, 400, "Each quantity must be between one and ten.", "invalid_quantity");
@@ -1353,7 +1401,8 @@ async function dispatchApi(request, response, url, pool) {
       if (new Set(checked.map((line) => Number(line.product.seller_id))).size > 1) {
         throw Object.assign(new Error("Please place separate orders for products assigned to different Sellers."), { statusCode: 400 });
       }
-      const shipping = subtotal >= freeDelivery ? 0 : deliveryFee;
+      const freeShippingMinimum = Number(settings.receipt?.freeShippingMinimum) || 0;
+      const shipping = subtotal >= freeShippingMinimum ? 0 : Math.round(selectedCourier.shippingFee);
       const total = subtotal + shipping;
       await connection.execute(
         "INSERT INTO customers (user_id,email,full_name,phone,address,city,postal_code,address_details) VALUES (?,?,?,?,?,?,?,?::jsonb) ON CONFLICT (email) DO UPDATE SET user_id=COALESCE(EXCLUDED.user_id,customers.user_id),full_name=EXCLUDED.full_name,phone=EXCLUDED.phone,address=EXCLUDED.address,city=EXCLUDED.city,postal_code=EXCLUDED.postal_code,address_details=EXCLUDED.address_details",
@@ -1361,12 +1410,12 @@ async function dispatchApi(request, response, url, pool) {
       );
       const [customer] = await connection.execute("SELECT id FROM customers WHERE email=? LIMIT 1", [address]);
       if (!customer[0]) throw Object.assign(new Error("Your customer account could not be linked to the order."), { statusCode: 409 });
-      const testPayment = paymentMethod === "paymongo" && paymongo.paymentConfiguration().testMode;
+      const testPayment = paymentMethod === "paymongo" && paymentConfiguration.testMode;
       const orderId = (testPayment ? "JH-TEST-" : "JH-") + crypto.randomBytes(5).toString("hex").toUpperCase();
       const onlinePayment = paymentMethod === "paymongo";
       await connection.execute(
-        "INSERT INTO orders (id,customer_id,status,payment_method,payment_status,subtotal,delivery_fee,total,client_reference,request_hash,delivery_notes,logistics_provider) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        [orderId, customer[0].id, onlinePayment ? "awaiting_payment" : "to_pack", paymentMethod, onlinePayment ? "pending" : "due_on_delivery", subtotal, shipping, total, clientReference, requestHash, notes, logisticsProvider]
+        "INSERT INTO orders (id,customer_id,status,payment_method,payment_status,subtotal,delivery_fee,total,client_reference,request_hash,delivery_notes,logistics_provider,courier_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [orderId, customer[0].id, onlinePayment ? "awaiting_payment" : "to_pack", paymentMethod, onlinePayment ? "pending" : "due_on_delivery", subtotal, shipping, total, clientReference, requestHash, notes, logisticsProvider, selectedCourier.name]
       );
       await connection.execute("INSERT INTO order_receipt_details (order_id,customer_name,customer_email,customer_phone,delivery_address,delivery_city,delivery_postal_code) VALUES (?,?,?,?,?,?,?)", [orderId, name, address, phone, street, city, postal]);
       for (const line of checked) {
@@ -1466,11 +1515,12 @@ async function dispatchApi(request, response, url, pool) {
       return json(response, 200, { ok: true });
     }
     if (method === "GET" && route === "/api/customer/orders") {
-      const [orders] = await pool.execute("SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,CASE WHEN o.payment_status='pending' THEN o.payment_checkout_url ELSE NULL END paymentCheckoutUrl,o.logistics_provider logisticsProvider,o.subtotal,o.delivery_fee deliveryFee,o.total,o.created_at createdAt,o.updated_at updatedAt FROM orders o JOIN customers c ON c.id=o.customer_id WHERE c.user_id=? ORDER BY o.created_at DESC LIMIT 50", [customer.id]);
+      const [orders] = await pool.execute("SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,CASE WHEN o.payment_status='pending' THEN o.payment_checkout_url ELSE NULL END paymentCheckoutUrl,o.logistics_provider logisticsProvider,o.courier_name courierName,o.subtotal,o.delivery_fee deliveryFee,o.total,o.created_at createdAt,o.updated_at updatedAt FROM orders o JOIN customers c ON c.id=o.customer_id WHERE c.user_id=? ORDER BY o.created_at DESC LIMIT 50", [customer.id]);
+      const settings = await readStoreSettings(pool);
       const [items] = await pool.execute("SELECT oi.order_id orderId,oi.product_id productId,oi.item_name itemName,oi.unit_price unitPrice,oi.quantity,oi.selected_size selectedSize,oi.selected_color selectedColor,p.image,r.rating reviewRating,r.comment reviewComment FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers c ON c.id=o.customer_id LEFT JOIN products p ON p.id=oi.product_id LEFT JOIN product_review_entries r ON r.product_id=oi.product_id AND r.user_id=c.user_id AND r.order_id=oi.order_id WHERE c.user_id=? ORDER BY oi.id", [customer.id]);
-      return json(response, 200, { logisticsOptions: logisticsProviders, orders: orders.map((order) => ({ ...order,
+      return json(response, 200, { logisticsOptions: checkoutCourierOptions(settings), orders: orders.map((order) => ({ ...order,
         paymentTestMode: order.paymentMethod === "paymongo" && order.id.startsWith("JH-TEST-"),
-        logisticsName: logisticsName(order.logisticsProvider),
+        logisticsName: order.courierName || logisticsName(order.logisticsProvider),
         canChangeCourier: order.status === "to_pack",
         canCancel: CUSTOMER_CANCELLABLE.includes(order.status),
         cancelPenalty: order.status === "out_for_delivery" && order.paymentMethod === "cash_on_delivery",
@@ -1494,11 +1544,13 @@ async function dispatchApi(request, response, url, pool) {
     const courierRoute = route.match(/^\/api\/customer\/orders\/([A-Z0-9-]+)\/logistics$/i);
     if (method === "PATCH" && courierRoute) {
       const body = await readJson(request); const provider = String(body.provider || "");
-      if (!logisticsProviders.some((item) => item.id === provider)) return fail(response, 400, "Choose one of the available logistics providers.", "invalid_logistics");
-      const [updated] = await pool.execute("UPDATE orders SET logistics_provider=? WHERE id=? AND status='to_pack' AND customer_id IN (SELECT id FROM customers WHERE user_id=?)", [provider, courierRoute[1], customer.id]);
+      const settings = await readStoreSettings(pool);
+      const selectedCourier = findCheckoutCourier(settings, provider);
+      if (!selectedCourier) return fail(response, 400, "Choose a courier enabled in Store Settings > Delivery.", "invalid_logistics");
+      const [updated] = await pool.execute("UPDATE orders SET logistics_provider=?,courier_name=? WHERE id=? AND status='to_pack' AND customer_id IN (SELECT id FROM customers WHERE user_id=?)", [selectedCourier.id, selectedCourier.name, courierRoute[1], customer.id]);
       if (!updated.affectedRows) return fail(response, 409, "The courier can only be changed before your order is packed.", "courier_locked");
-      await activity(pool, customer.id, "order.courier_changed", `${courierRoute[1]} → ${logisticsName(provider)}`);
-      return json(response, 200, { ok: true, logisticsProvider: provider, logisticsName: logisticsName(provider) });
+      await activity(pool, customer.id, "order.courier_changed", `${courierRoute[1]} → ${selectedCourier.name}`);
+      return json(response, 200, { ok: true, logisticsProvider: selectedCourier.id, logisticsName: selectedCourier.name });
     }
     const cancelRoute = route.match(/^\/api\/customer\/orders\/([A-Z0-9-]+)\/cancel$/i);
     if (method === "POST" && cancelRoute) {
