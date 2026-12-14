@@ -67,7 +67,7 @@
   }
 
   const workspaceTargets = {
-    overview: ["#owner-dashboard", "#staff-dashboard", "#analytics"],
+    overview: ["#owner-dashboard", "#staff-dashboard"],
     products: ["#product-catalog"],
     inventory: ["#inventory"],
     sales: ["#sales"],
@@ -78,7 +78,7 @@
     staff: ["#staff"],
     inquiries: ["#inquiries"],
     activity: ["#activity"],
-    reports: ["#reports"],
+    reports: ["#reports", "#analytics"],
   };
   const workspaceDescriptions = {
     inventory: "Review stock on hand and receive inventory.",
@@ -1072,7 +1072,7 @@
     else activityRequestSequence++;
     if (denied) notify("Access denied", "workspace-message");
     if (panelId === "reports" && root.dataset.workspaceRole === "owner") void loadOwnerReport();
-    if (panelId === "overview" && root.dataset.workspaceRole === "owner" && root.dataset.olapCubeInitialized !== "true") {
+    if (panelId === "reports" && root.dataset.workspaceRole === "owner" && root.dataset.olapCubeInitialized !== "true") {
       root.dataset.olapCubeInitialized = "true";
       if (typeof loadOlapCubeMeta === "function") void loadOlapCubeMeta();
     }
@@ -1787,7 +1787,7 @@
       </div>
     </section>`;
   }
-  function olapDashboardPanel() { return `<section class="dashboard-panel table-panel module-panel" id="analytics">${olapCubePanel()}</section>`; }
+  function olapReportsPanel() { return `<section class="dashboard-panel table-panel module-panel" id="analytics">${olapCubePanel()}</section>`; }
   function olapCubePanel() {
     return `<section class="cube-explorer" aria-labelledby="cube-title">
       <div class="cube-heading"><div><div class="eyebrow">READ-ONLY / LIVE DATABASE</div><h2 id="cube-title">OLAP Cube Explorer</h2><p>Aggregate eligible online orders with the same total and status rules as Owner Reports.</p></div><div class="cube-heading-actions"><span class="cube-rolap-badge">DATABASE ROLAP</span><button type="button" class="panel-link" data-cube-action="refresh">REFRESH ↻</button><button type="button" class="panel-link" data-cube-action="reset">RESET CUBE</button><button type="button" class="panel-link" data-cube-action="export" disabled>EXPORT CSV ↗</button></div></div>
@@ -2106,7 +2106,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const navLinks = nav.map(({id,label,mark},index) => `<a class="workspace-nav-link ${index===0?"active":""}" href="#${id}" data-workspace-nav="${id}" data-workspace-label="${label}" ${index===0?'aria-current="page"':""}>${icon(mark)}<span>${label}</span>${id==="inventory" && Number(data.inventoryAlertCount) > 0 ? `<b>${Number(data.inventoryAlertCount)}</b>` : ""}</a>`).join("");
     const topProducts = data.topProducts.length ? data.topProducts.map((item,index) => `<div class="stock-alert"><span class="alert-number">${String(index+1).padStart(2,"0")}</span><div><strong>${esc(item.name)}</strong><small>${item.unitsOrdered} units ordered</small></div></div>`).join("") : `<p class="empty-table">Top products appear after the first orders.</p>`;
     const lowStockRows = low.length ? low.slice(0,8).map((item) => `<div class="inventory-item"><img src="${esc(item.image)}" alt=""/><div><strong>${esc(item.name)}</strong><small>${esc(item.sku)} · ${item.stock} units left</small></div><span class="inventory-level"><i style="width:${Math.max(12,Math.min(100,item.stock*6))}%"></i></span></div>`).join("") : `<p class="empty-table">All active products are above the low-stock threshold.</p>`;
-    const ownerModules = isOwner ? `${portalUsersPanel(data)}${activityPanel()}${olapDashboardPanel()}` : "";
+    const ownerModules = isOwner ? `${portalUsersPanel(data)}${activityPanel()}${olapReportsPanel()}` : "";
     return `<div class="workspace-layout"><aside class="workspace-sidebar">${logo()}<div class="workspace-role-label">${isOwner?"ADMIN PORTAL":"STAFF PORTAL"}<span class="preview-tag">LIVE</span></div><div class="workspace-nav-label">${isOwner?"ADMIN TOOLS":"STAFF TOOLS"}</div><nav class="workspace-nav" aria-label="${isOwner?"Admin":"Staff"} navigation">${navLinks}</nav><div class="sidebar-spacer"></div><div class="workspace-help"><span>J</span><div><strong>${esc(data.user.name)}</strong><small>${esc(data.user.email)}</small></div><b>↗</b></div><button class="sidebar-store-link" type="button" data-action="logout">← SIGN OUT</button></aside>
       <div class="workspace-main"><header class="workspace-topbar"><div class="workspace-crumb"><span>JACOH /</span> ${isOwner?"ADMIN PORTAL":"STAFF PORTAL"}</div><div class="workspace-top-actions"><div class="workspace-notification-anchor"><button class="workspace-account-link" type="button" data-action="toggle-notifications" aria-label="Stock notifications" aria-controls="dashboard-notifications" aria-expanded="false" title="Low-stock and out-of-stock notifications">ALERTS ${hasUnreadAlerts(data) ? '<span class="sample-data-label" data-alert-unread-dot aria-label="Unread alerts"><i></i></span>' : ""}</button>${dashboardNotificationMarkup(data)}</div><span class="sample-data-label"><i></i> LIVE DATABASE CONNECTION</span><button class="workspace-account-link" type="button" data-action="change-password">PASSWORD</button><button class="workspace-avatar" type="button" data-action="profile" aria-label="My profile" title="My profile">${esc(data.user.name.split(/\s+/).map((x)=>x[0]).join("").slice(0,2).toUpperCase())}</button></div></header>
       <main class="workspace-content"><div class="workspace-heading" id="overview"><div><div class="portal-kicker"><span></span> JACOH APPAREL — ${isOwner?"OWNER":"STAFF"}</div><h1>${isOwner?"DASHBOARD":"TODAY'S WORK"}</h1><p>${isOwner?"Your store activity at a glance.":esc(data.user.name)+" · today's staff work."}</p></div><button class="workspace-primary" type="button" data-action="jump-orders">VIEW ORDERS <span>↗</span></button></div><div class="transaction-sync-tools"><span data-sync-status role="status">Updated ${esc(dateTime(data.generatedAt))}</span></div><div id="workspace-message" class="portal-message" role="status" aria-live="polite"></div><div id="workspace-form-slot" class="workspace-form-slot" hidden></div><section id="global-search-results" class="dashboard-panel quick-panel" hidden></section>${isOwner ? ownerDashboardMarkup(data) : staffDashboardMarkup(data)}
