@@ -365,6 +365,7 @@
   }
   function reportsPanelMarkup(data) {
     const current = data || {};
+    const inventoryRows = current.inventoryRows || [];
     const breakdownOptions = current.breakdownOptions || dashboardData?.reportBreakdowns || [];
     const periodOptions = current.periodOptions || dashboardData?.reportPeriodOptions || [];
     const period = current.period || reportFilters.period || "month";
@@ -404,8 +405,9 @@
       (health ? '<div class="metric-grid">' + statCard("TOTAL UNITS IN STOCK", Number(health.totalUnits) || 0, "Active product variants", "⬡") +
       statCard("LOW-STOCK VARIANTS", Number(health.lowStockCount) || 0, "At or below the Store Settings threshold", "↓") +
       statCard("OUT-OF-STOCK VARIANTS", Number(health.outOfStockCount) || 0, "Active variants with no units", "×") + '</div>' : '<p class="empty-table">Loading inventory health…</p>') +
+      '<details class="report-stock-details"><summary>VIEW PRODUCT STOCK LIST <small>' + inventoryRows.length.toLocaleString("en-PH") + ' variants</small></summary>' +
       '<div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>SIZE / COLOR</th><th>UNITS</th><th>STATUS</th></tr></thead><tbody>' +
-      reportInventoryRows(current.inventoryRows || []) + '</tbody></table></div></section>' +
+      reportInventoryRows(inventoryRows) + '</tbody></table></div></details></section>' +
       '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">STAFF PERFORMANCE</div><h2>Walk-in sales by staff member</h2></div></div>' +
       '<div class="table-scroll"><table><thead><tr><th>STAFF</th><th>SALES COUNT</th><th>WALK-IN REVENUE</th></tr></thead><tbody>' +
       reportStaffRows(current.staffPerformance || []) + '</tbody></table></div></section>';
