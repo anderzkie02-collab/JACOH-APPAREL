@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { normalizeSupplierPhone, provinceAreas, cityOptions, barangayOptions, supplierAddress, addressListAvailable } = require("../src/supplier-address");
 const { normalizeProduct } = require("../db/products");
-const { createSupplier } = require("../db/inventory");
+const { createSupplier, loadInventory } = require("../db/inventory");
 const { canCallAdminApi } = require("../db/admin-access");
 
 const testAddress = () => {
@@ -76,9 +76,25 @@ test("supplier courier choices are limited to the store-settings allowlist", asy
   assert.equal(queries, 0);
 });
 
-test("shared inventory query joins supplier and configured inbound courier per variant", () => {
-  const source = fs.readFileSync(path.join(__dirname, "../db/inventory.js"), "utf8");
-  assert.match(source, /LEFT JOIN suppliers s ON s\.id=p\.supplier_id AND s\.organization_id=p\.organization_id/);
-  assert.match(source, /s\.inbound_courier/);
-  assert.match(source, /WHERE v\.organization_id=\? AND p\.organization_id=\?/);
+test("inventory uses scoped health data for global counts and supplier details", async () => {
+  const { JACOH_ORGANIZATION_ID } = require("../src/organization");
+  const queries = [];
+  const pool = { execute: async (sql, params) => {
+    queries.push({ sql, params });
+    if (sql.includes("today")) return [[{ today: "2026-12-15" }]];
+    if (sql.includes("jacoh_inventory_health")) return [[
+      { variantId: "v1", status: "Low Stock", stock: "5", threshold: 5, supplier: "TEST", courier: "LBC", suggestedQuantity: "10" },
+      { variantId: "v2", status: "Out of Stock", stock: "0", threshold: 5, suggestedQuantity: "15" },
+      { variantId: "v3", status: "In Stock", stock: "20", threshold: 5, suggestedQuantity: "5" }
+    ]];
+    return [[]];
+  } };
+  const data = await loadInventory(pool, { receipt: { lowStockThreshold: 5 }, couriers: [] });
+  const query = queries.find(({ sql }) => sql.includes("jacoh_inventory_health"));
+  assert.match(query.sql, /WHERE h\.organization_id=\?/);
+  assert.deepEqual(query.params, [JACOH_ORGANIZATION_ID]);
+  assert.deepEqual(data.inventoryHealth, { threshold: 5, lowCount: 1, outCount: 1 });
+  assert.equal(data.inventoryVariants[0].supplier, "TEST");
+  assert.equal(data.inventoryVariants[0].courier, "LBC");
+  assert.equal(data.inventoryVariants[0].stock, 5);
 });

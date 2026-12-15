@@ -40,23 +40,24 @@ async function loadInventory(pool, settings) {
   const organizationId = JACOH_ORGANIZATION_ID;
   const [[clock]] = await pool.execute("SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today");
   const today = String(clock.today).slice(0, 10);
-  const threshold = Number(settings.receipt.lowStockThreshold);
   const [variantRows] = await pool.execute(
-    "SELECT v.id variantId,v.product_id productId,p.name productName,p.category,p.image,p.cost_price costPrice,v.sku,v.color,v.size,v.stock," +
-    "SUM(v.stock) OVER (PARTITION BY p.id) productStock," +
-    "COALESCE(s.name,(SELECT sr.supplier_name FROM stock_receipts sr WHERE sr.organization_id=? AND sr.variant_id=v.id ORDER BY sr.received_at DESC,sr.id DESC LIMIT 1)," +
-    "(SELECT NULLIF(m.reference_id,'') FROM stock_movements m WHERE m.organization_id=? AND m.variant_id=v.id AND m.movement_type='restock' ORDER BY m.created_at DESC,m.id DESC LIMIT 1),'') supplier," +
-    "COALESCE(s.inbound_courier,(SELECT sr.courier_name FROM stock_receipts sr WHERE sr.organization_id=? AND sr.variant_id=v.id ORDER BY sr.received_at DESC,sr.id DESC LIMIT 1),'') courier " +
-    "FROM product_variants v JOIN products p ON p.id=v.product_id AND p.organization_id=v.organization_id " +
-    "LEFT JOIN suppliers s ON s.id=p.supplier_id AND s.organization_id=p.organization_id " +
-    "WHERE v.organization_id=? AND p.organization_id=? AND v.active=1 AND p.active=1 ORDER BY p.name,v.sku",
-    [organizationId, organizationId, organizationId, organizationId, organizationId]
+    "SELECT h.variant_id variantId,h.product_id productId,h.product_name productName,h.category,h.image,p.cost_price costPrice," +
+    "h.sku,h.color,h.size,h.on_hand stock,h.state status,h.supplier_id supplierId,h.supplier_name supplier," +
+    "h.supplier_phone supplierPhone,h.inbound_courier courier,h.suggested_qty suggestedQuantity,h.threshold " +
+    "FROM public.jacoh_inventory_health h JOIN public.products p ON p.id=h.product_id AND p.organization_id=h.organization_id " +
+    "WHERE h.organization_id=? ORDER BY h.product_name,h.sku", [organizationId]
   );
+  const threshold = Number(variantRows[0]?.threshold ?? settings.receipt.lowStockThreshold ?? 5);
   const inventoryVariants = variantRows.map((row) => ({
     ...row,
     stock: Number(row.stock),
-    status: Number(row.stock) === 0 ? "Out of Stock" : Number(row.productStock) <= threshold ? "Low Stock" : "In Stock",
+    suggestedQuantity: Number(row.suggestedQuantity),
   }));
+  const inventoryHealth = {
+    threshold,
+    lowCount: inventoryVariants.filter(row => row.status === "Low Stock").length,
+    outCount: inventoryVariants.filter(row => row.status === "Out of Stock").length
+  };
 
   const [supplierRows] = await pool.execute(
     "SELECT s.id,s.name,s.contact_person contactPerson,s.phone,s.email,s.address,s.province,s.province_code provinceCode," +
@@ -125,6 +126,7 @@ async function loadInventory(pool, settings) {
   const workflow = await stockWorkflow.loadStockWorkflow(pool, stockOrders, inventoryVariants);
   return {
     inventoryVariants,
+    inventoryHealth,
     suppliers: supplierRows.map((row) => ({
       ...row,
       active: Boolean(row.active),

@@ -45,7 +45,7 @@ function canCallAdminApi(user, method, route) {
   if (role !== "staff") return false;
   if (method === "GET" && ["/api/dashboard", "/api/dashboard/changes", "/api/orders", "/api/admin/access", "/api/admin/profile", "/api/admin/profile/photo", "/api/admin/search"].includes(route)) return true;
   if (method === "GET" && /^\/api\/inventory\/variants\/[a-z0-9-]+\/lots$/i.test(route)) return true;
-  if (method === "POST" && ["/api/walk-in-sales", "/api/admin/profile/password"].includes(route)) return true;
+  if (method === "POST" && ["/api/walk-in-sales", "/api/admin/profile/password", "/api/admin/stock-alerts/read"].includes(route)) return true;
   if (method === "PATCH" && route === "/api/admin/profile") return true;
   if (method === "PUT" && route === "/api/admin/profile/photo") return true;
   return method === "PATCH" && /^\/api\/orders\/[A-Z0-9-]+\/status$/i.test(route);

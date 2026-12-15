@@ -1,4 +1,5 @@
 const { writeActivity } = require("./activity");
+const { JACOH_ORGANIZATION_ID: ORG } = require("../src/organization");
 const PAYMENT_KEYS = ["cash", "cash_on_delivery", "gcash", "maya", "card", "bank_transfer", "qrph"];
 const defaults = {
   profile: { businessName: "JACOH Apparel", tagline: "", address: "", phone: "", email: "", status: "Active" },
@@ -39,16 +40,18 @@ function validateSettings(input) {
   if (currency !== "PHP") throw Object.assign(new Error("Currency must be PHP."), { statusCode: 400 });
   const dailySyncTime = cleanString(r.dailySyncTime, 5, true);
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dailySyncTime)) throw Object.assign(new Error("Choose a valid daily sync time."), { statusCode: 400 });
+  const lowStockThreshold = nonnegative(r.lowStockThreshold);
+  if (!Number.isSafeInteger(lowStockThreshold) || lowStockThreshold > 999999999) throw Object.assign(new Error("Enter a whole-number stock threshold."), { statusCode: 400 });
   const email = cleanString(p.email, 254);
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw Object.assign(new Error("Enter a valid store email."), { statusCode: 400 });
   return {
     profile: { businessName: cleanString(p.businessName, 160, true), tagline: cleanString(p.tagline, 250), address: cleanString(p.address, 500, input._section === "profile"), phone: cleanString(p.phone, 40, input._section === "profile"), email, status },
     payments, couriers,
-    receipt: { lowStockThreshold: nonnegative(r.lowStockThreshold), freeShippingMinimum: nonnegative(r.freeShippingMinimum), currency, header: cleanString(r.header, 250, true), footer: cleanString(r.footer, 500, true), dailySyncTime }
+    receipt: { lowStockThreshold, freeShippingMinimum: nonnegative(r.freeShippingMinimum), currency, header: cleanString(r.header, 250, true), footer: cleanString(r.footer, 500, true), dailySyncTime }
   };
 }
 async function readStoreSettings(pool) {
-  const [rows] = await pool.execute("SELECT settings FROM store_settings WHERE id=1");
+  const [rows] = await pool.execute("SELECT settings FROM store_settings WHERE id=1 AND organization_id=?", [ORG]);
   const saved = rows[0]?.settings || {};
   return { ...defaults, ...saved, profile: { ...defaults.profile, ...saved.profile }, payments: { ...defaults.payments, ...saved.payments }, receipt: { ...defaults.receipt, ...saved.receipt }, couriers: Array.isArray(saved.couriers) ? saved.couriers : defaults.couriers };
 }
@@ -58,7 +61,8 @@ async function saveStoreSettings(pool, input, user = null) {
   try {
     await connection.beginTransaction();
     const current = await readStoreSettings(connection);
-    await connection.execute("INSERT INTO store_settings (id,settings,updated_at) VALUES (1,?::jsonb,now()) ON CONFLICT (id) DO UPDATE SET settings=excluded.settings,updated_at=excluded.updated_at", [JSON.stringify(value)]);
+    const [saved] = await connection.execute("INSERT INTO store_settings (id,organization_id,settings,updated_at) VALUES (1,?,?::jsonb,now()) ON CONFLICT (id) DO UPDATE SET settings=excluded.settings,updated_at=excluded.updated_at WHERE store_settings.organization_id=?", [ORG, JSON.stringify(value), ORG]);
+    if (!saved.affectedRows) throw Object.assign(new Error("Store settings could not be saved."), { statusCode: 409 });
     if (current.receipt.dailySyncTime !== value.receipt.dailySyncTime) {
       const [todayRows] = await connection.execute("SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today");
       const today = String(todayRows[0].today).slice(0, 10);

@@ -803,3 +803,21 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
   .lot-table-wrap td { display: block; border: 0; padding: 2px 0; }
   .lot-table-wrap td[data-label]::before { content: attr(data-label) " · "; font-weight: 700; }
 }
+.inventory-health-summary { margin: 6px 0 0; color: #666b61; font-size: 13px; }
+.stock-watch, .stock-watch-list, .stock-alert-list { min-width: 0; max-width: 100%; }
+.stock-watch-list, .stock-alert-list { max-height: 420px; overflow-y: auto; overflow-x: hidden; }
+.stock-watch-item {
+  display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1.4fr) minmax(0,1fr) auto;
+  align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #dcdad1;
+}
+.stock-watch-item > *, .stock-alert-list .stock-alert > div { min-width: 0; overflow-wrap: anywhere; }
+.stock-watch-item small, .stock-watch-item strong { display: block; }
+.stock-watch-item small { margin-top: 4px; color: #666b61; }
+.stock-watch-item .status-pill { white-space: normal; }
+.stock-watch-item .table-action { white-space: normal; }
+.workspace-notifications-popover { max-width: min(420px, calc(100vw - 24px)); }
+@media (max-width: 700px) {
+  .stock-watch-item { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
+  .stock-watch-item > :first-child { grid-column: 1 / -1; }
+  .stock-watch-item .table-action { justify-self: start; }
+}

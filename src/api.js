@@ -757,7 +757,8 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
       { label: "Orders to process", value: dashboardWork.placedOrders, detail: "Placed orders", panel: "orders" },
       { label: "Orders to ship", value: dashboardWork.packedOrders, detail: "Packed orders", panel: "orders" },
       { label: "Today's sales", value: Number(today.revenue), detail: String(today.transactions) + " transactions", panel: "sales", currency: true },
-      { label: "Low-stock items", value: dashboardAlerts.length, detail: "Variants at or below the Store Settings threshold", panel: "inventory" },
+      { label: "Stock alerts", value: inventory.inventoryHealth.lowCount + inventory.inventoryHealth.outCount,
+        detail: inventory.inventoryHealth.lowCount + " low · " + inventory.inventoryHealth.outCount + " out of stock", panel: "inventory" },
       { label: "Open inquiries", value: Number(openInquiryRows[0]?.open_count || 0), detail: "Open Customer Feedback", panel: "inquiries" }
     ];
     ownerDashboard.onlineOrdersWaiting = dashboardWork.onlineOrdersWaiting;
@@ -780,10 +781,10 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     dashboardPeriodOptions: [{value:"today",label:"Today"},{value:"week",label:"Week"},{value:"month",label:"Month"}],
     reportPeriodOptions: REPORT_PERIOD_OPTIONS,
     reportBreakdowns: REPORT_BREAKDOWNS,
-    dashboardAlerts, inventoryAlertCount: dashboardAlerts.length,
+    dashboardAlerts, inventoryAlertCount: inventory.inventoryHealth.lowCount + inventory.inventoryHealth.outCount,
     productOptions: productData.PRODUCT_OPTIONS,
     productCategories: [...new Set([...productData.CATEGORIES, ...cleanProducts.map(p => p.category), ...archivedProducts.map(p => p.category)])].sort(),
-    products: cleanProducts, archivedProducts, lowStock: cleanProducts.filter((product) => product.stock <= storeSettings.receipt.lowStockThreshold), orders: transactionHistory, salesHistory: transactionHistory,
+    products: cleanProducts, archivedProducts, lowStock: inventory.inventoryVariants.filter(item => item.status !== "In Stock"), orders: transactionHistory, salesHistory: transactionHistory,
     orderStatusFilters: [{ value: "all", label: "All statuses" }, ...adminOrderStatusGroups.map(({ value, label }) => ({ value, label })), { value: "walk_in_sale", label: "Recorded sale" }],
     orderChannelOptions: historyFilters.channelOptions, orderYearOptions: historyFilters.yearOptions,
     salesHistoryFilters: historyFilters, historyPageSize: salesHistoryData.PAGE_SIZE,
@@ -1598,6 +1599,10 @@ async function dispatchApi(request, response, url, pool) {
   if (!user) return true;
   if (!canCallAdminApi(user, method, route)) return fail(response, 403, "Access denied", "access_denied");
   if (method === "GET" && route === "/api/admin/access") return json(response, 200, { access: workspaceAccess(user) });
+  if (method === "POST" && route === "/api/admin/stock-alerts/read") {
+    await fifo.callFifo(pool, "SELECT public.jacoh_mark_stock_alerts_read(?) result", [user.id]);
+    return json(response, 200, { ok: true });
+  }
   if (route === "/api/admin/store-settings") {
     if (roleOf(user) !== "owner") return fail(response, 403, "Access denied", "access_denied");
     if (method === "GET") return json(response, 200, { settings: await readStoreSettings(pool), syncStatus: await dailySalesSummaryData.latestSyncStatus(pool) });
