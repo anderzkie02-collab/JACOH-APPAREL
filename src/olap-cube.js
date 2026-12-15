@@ -48,7 +48,7 @@ function boundedPage(value) {
 function normalizeRequest(url) {
   const params = url.searchParams;
   const rowsId = params.get("rows") || "time";
-  const columnsId = params.get("columns") || "paymentMethod";
+  const columnsId = params.get("columns") || "channel";
   const rowDimension = getDimension(rowsId, true);
   const columnDimension = getDimension(columnsId, true);
   const levelState = parseJson(params.get("level"), {}, "level");
@@ -66,8 +66,7 @@ function normalizeRequest(url) {
   const breakdownDimension = getDimension(breakdownId, true);
   const breakdownLevelId = levelState.breakdown || (breakdownDimension && breakdownDimension.levels[0].id);
   const breakdownLevel = breakdownDimension ? getLevel(breakdownId, breakdownLevelId) : null;
-  const scope = params.get("scope") || "all";
-  if (!["all", "live", "demo"].includes(scope)) throw badRequest("Choose All, Live, or Demo transactions.");
+  const scope = "all";
 
   const from = params.get("from") || "";
   const to = params.get("to") || "";
@@ -117,17 +116,9 @@ function normalizeRequest(url) {
   };
 }
 
-function scopeWhere(scope, params) {
-  if (scope === "all") return [];
-  params.push(config.fact.transactionScope.testIdPrefix + "%");
-  const operator = scope === "demo" ? "LIKE" : "NOT LIKE";
-  return [config.fact.transactionScope.identifier + " " + operator + " ?"];
-}
-
 function buildWhere(request, { includeDates = true, includeSlice = true, includeDice = true, includeDrill = true } = {}) {
   const clauses = ["1=1"];
   const values = [];
-  clauses.push(...scopeWhere(request.scope, values));
   if (includeDates && request.from && request.to) {
     clauses.push(dateSql + " BETWEEN ?::date AND ?::date");
     values.push(request.from, request.to);
@@ -168,7 +159,7 @@ function numeric(value) {
 
 async function getRange(pool, scope) {
   const values = [];
-  const clauses = ["1=1", ...scopeWhere(scope, values)];
+  const clauses = ["1=1"];
   const [rows] = await pool.execute(
     FACT_CTE + " SELECT MIN(" + dateSql + ")::text AS earliest, MAX(" + dateSql + ")::text AS latest FROM olap_fact f WHERE " + clauses.join(" AND "),
     values
@@ -180,7 +171,7 @@ async function getDimensionOptions(pool, scope, dimensionId, levelId, range = nu
   const dimension = getDimension(dimensionId);
   const level = getLevel(dimensionId, levelId);
   const values = [];
-  const clauses = ["1=1", ...scopeWhere(scope, values)];
+  const clauses = ["1=1"];
   if (range?.earliest && range?.latest) {
     clauses.push(dateSql + " BETWEEN ?::date AND ?::date");
     values.push(range.earliest, range.latest);
@@ -209,7 +200,7 @@ async function metadata(pool, scope) {
     };
   }
   const values = [];
-  const clauses = ["1=1", ...scopeWhere(scope, values)];
+  const clauses = ["1=1"];
   const yearLevel = getLevel("time", "year");
   const [yearRows] = await pool.execute(
     FACT_CTE + " SELECT (" + yearLevel.keyExpression + ")::text AS year_key, COUNT(DISTINCT f.transaction_id)::int AS transactions, COUNT(*)::int AS fact_rows, COALESCE(SUM(f.units_sold),0)::bigint AS items_sold, COALESCE(SUM(f.order_value),0)::numeric AS order_value FROM olap_fact f WHERE " + clauses.join(" AND ") + " GROUP BY " + yearLevel.keyExpression + " ORDER BY MIN(" + dateSql + ")",
@@ -434,8 +425,7 @@ async function runCube(pool, inputUrl) {
 async function handleCubeRequest(pool, inputUrl) {
   const url = inputUrl instanceof URL ? inputUrl : new URL(inputUrl, "http://localhost");
   const mode = url.searchParams.get("mode") || "cube";
-  const scope = url.searchParams.get("scope") || "all";
-  if (!["all", "live", "demo"].includes(scope)) throw badRequest("Choose All, Live, or Demo transactions.");
+  const scope = "all";
   if (mode === "meta") return metadata(pool, scope);
   if (mode === "options") {
     const dimensionId = url.searchParams.get("dimension");

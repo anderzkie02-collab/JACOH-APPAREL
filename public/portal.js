@@ -33,9 +33,9 @@
   let olapCubeData = null;
   let olapCubeSequence = 0;
   let olapCubeState = {
-    scope: "all", from: "", to: "", rows: "time", columns: "paymentMethod", measure: "orderValue",
+    from: "", to: "", rows: "time", columns: "channel", measure: "orderValue",
     slice: null, dice: {}, breakdown: "product", timeLevel: "year", rowLevel: "year",
-    columnLevel: "paymentMethod", breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
+    columnLevel: "channel", breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
   };
   let transactionScope = null;
   let activeInventoryTab = "inventory-list";
@@ -720,15 +720,12 @@
     const rowOptions = [{ value: "none", label: "None" }, ...dimensionOptions];
     const columnOptions = [{ value: "none", label: "None" }, ...dimensionOptions];
     if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.rows)) olapCubeState.rows = "time";
-    if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.columns)) olapCubeState.columns = "paymentMethod";
+    if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.columns)) olapCubeState.columns = "channel";
     fillCubeSelect(form.elements.namedItem("cubeRows"), rowOptions, olapCubeState.rows);
     fillCubeSelect(form.elements.namedItem("cubeColumns"), columnOptions, olapCubeState.columns);
     fillCubeSelect(form.elements.namedItem("cubeMeasure"), Object.entries(meta.measures || {}).map(([value, item]) => ({ value, label: item.label })), olapCubeState.measure);
     fillCubeSelect(form.elements.namedItem("cubeBreakdown"), dimensionOptions, olapCubeState.breakdown);
     fillCubeSelect(form.elements.namedItem("cubeTimeLevel"), (cubeDimension("time")?.levels || []).map((item) => ({ value: item.id, label: item.label })), olapCubeState.timeLevel);
-    fillCubeSelect(form.elements.namedItem("cubeScope"), [
-      { value: "all", label: "All eligible orders" }, { value: "live", label: "Live orders" }, { value: "demo", label: "Demo orders" }
-    ], olapCubeState.scope);
     if (!olapCubeState.from && meta.range?.earliest) olapCubeState.from = meta.range.earliest;
     if (!olapCubeState.to && meta.range?.latest) olapCubeState.to = meta.range.latest;
     if (meta.range?.earliest && olapCubeState.from && olapCubeState.from < meta.range.earliest) olapCubeState.from = meta.range.earliest;
@@ -804,7 +801,6 @@
     const set = (name, value) => { const field = form.elements.namedItem(name); if (field && value != null) field.value = value; };
     set("cubeRows", olapCubeState.rows);
     set("cubeColumns", olapCubeState.columns);
-    set("cubeScope", olapCubeState.scope);
     renderCubeBreadcrumbs();
   }
   function readCubeControls() {
@@ -812,7 +808,6 @@
     const form = panel?.querySelector("[data-cube-form]");
     if (!form) return;
     const value = (name) => form.elements.namedItem(name)?.value || "";
-    olapCubeState.scope = value("cubeScope") || "all";
     olapCubeState.from = value("from");
     olapCubeState.to = value("to");
     olapCubeState.rows = value("cubeRows") || "time";
@@ -842,7 +837,7 @@
       if (valueSelect) valueSelect.innerHTML = '<option value="">Choose a slice value</option>';
       return;
     }
-    const params = new URLSearchParams({ mode: "options", scope: olapCubeState.scope, dimension: dimensionId, level: levelId });
+    const params = new URLSearchParams({ mode: "options", dimension: dimensionId, level: levelId });
     try {
       const result = await api.request("/api/olap/cube?" + params.toString());
       if (panel !== root.querySelector("#analytics") || form.elements.namedItem("sliceDimension").value !== dimensionId) return;
@@ -861,7 +856,7 @@
     const status = panel.querySelector("[data-cube-status]");
     status.textContent = "Loading database dimensions and date range…";
     try {
-      const params = new URLSearchParams({ mode: "meta", scope: olapCubeState.scope });
+      const params = new URLSearchParams({ mode: "meta" });
       const meta = await api.request("/api/olap/cube?" + params.toString());
       if (version !== olapCubeSequence || panel !== root.querySelector("#analytics")) return;
       olapCubeMeta = meta;
@@ -894,7 +889,7 @@
     };
     const params = new URLSearchParams({
       rows: olapCubeState.rows, columns: olapCubeState.columns, measure: olapCubeState.measure,
-      breakdown: olapCubeState.breakdown, scope: olapCubeState.scope,
+      breakdown: olapCubeState.breakdown,
       from: olapCubeState.from, to: olapCubeState.to, level: JSON.stringify(level),
       slice: JSON.stringify(olapCubeState.slice), dice: JSON.stringify(olapCubeState.dice),
       rowPage: String(olapCubeState.rowPage), columnPage: String(olapCubeState.columnPage)
@@ -938,10 +933,10 @@
     const totals = data.totals || {};
     const metrics = panel.querySelector("[data-cube-metrics]");
     if (metrics) metrics.innerHTML = [
-      statCard("ORDER VALUE", cubeValue(totals.orderValue), "Same eligible total as Owner Reports", "₱"),
-      statCard("TRANSACTIONS", Number(totals.transactions || 0).toLocaleString("en-PH"), "Distinct orders in this sub-cube", "↗"),
-      statCard("ITEMS SOLD", Number(totals.itemsSold || 0).toLocaleString("en-PH"), "Quantity from order lines", "▤"),
-      statCard("CUSTOMERS", Number(totals.customers || 0).toLocaleString("en-PH"), "Distinct customer accounts", "♙")
+      statCard("SALES VALUE", cubeValue(totals.orderValue), "Eligible online and walk-in sales", "₱"),
+      statCard("TRANSACTIONS", Number(totals.transactions || 0).toLocaleString("en-PH"), "Distinct transactions in this sub-cube", "↗"),
+      statCard("ITEMS SOLD", Number(totals.itemsSold || 0).toLocaleString("en-PH"), "Quantity from sale lines", "▤"),
+      statCard("CUSTOMERS", Number(totals.customers || 0).toLocaleString("en-PH"), "Distinct recorded customers", "♙")
     ].join("");
     const rowMap = new Map((data.rows || []).map((item) => [item.key, item]));
     const columnMap = new Map((data.columns || []).map((item) => [item.key, item]));
@@ -1001,7 +996,7 @@
     panel.querySelector("[data-cube-breakdown-title]").textContent = cubeDimension(charts.breakdownDimension)?.label || "Breakdown";
     panel.querySelector("[data-cube-status]").textContent = data.empty
       ? "No facts in this sub-cube."
-      : "Updated " + dateTime(data.generatedAt) + " · " + data.from + " to " + data.to + " · " + data.scope + " transaction scope.";
+      : "Updated " + dateTime(data.generatedAt) + " · " + data.from + " to " + data.to + " · Online and Walk-in transactions.";
     panel.querySelector('[data-cube-action="export"]').disabled = Boolean(data.empty);
     renderCubeBreadcrumbs();
   }
@@ -1015,7 +1010,7 @@
     const columns = data.columns || [];
     const cellMap = new Map((data.cells || []).map((item) => [JSON.stringify([item.rowKey, item.columnKey]), item.value]));
     const lines = [
-      ["JACOH OLAP CUBE EXPLORER"], ["Generated", data.generatedAt], ["Scope", data.scope],
+      ["JACOH OLAP CUBE EXPLORER"], ["Generated", data.generatedAt], ["Transactions", "Online and Walk-in"],
       ["Date range", data.from + " to " + data.to], ["Measure", olapCubeMeta?.measures?.[data.measure]?.label || data.measure], [],
       [cubeDimension(data.rowsDimension)?.label || "All", ...columns.map((item) => item.label), "Grand total"]
     ];
@@ -1097,9 +1092,9 @@
   }
   function resetCube() {
     olapCubeState = {
-      scope: "all", from: olapCubeMeta?.range?.earliest || "", to: olapCubeMeta?.range?.latest || "",
-      rows: "time", columns: "paymentMethod", measure: "orderValue", slice: null, dice: {},
-      breakdown: "product", timeLevel: "year", rowLevel: "year", columnLevel: "paymentMethod",
+      from: olapCubeMeta?.range?.earliest || "", to: olapCubeMeta?.range?.latest || "",
+      rows: "time", columns: "channel", measure: "orderValue", slice: null, dice: {},
+      breakdown: "product", timeLevel: "year", rowLevel: "year", columnLevel: "channel",
       breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
     };
     renderCubeMeta(olapCubeMeta || { dimensions: [], measures: {}, diceOptions: {}, yearCounts: [] });
@@ -2054,11 +2049,10 @@
   function olapReportsPanel() { return `<section class="dashboard-panel table-panel module-panel" id="analytics">${olapCubePanel()}</section>`; }
   function olapCubePanel() {
     return `<section class="cube-explorer" aria-labelledby="cube-title">
-      <div class="cube-heading"><div><div class="eyebrow">READ-ONLY / LIVE DATABASE</div><h2 id="cube-title">OLAP Cube Explorer</h2><p>Aggregate eligible online orders with the same total and status rules as Owner Reports.</p></div><div class="cube-heading-actions"><span class="cube-rolap-badge">DATABASE ROLAP</span><button type="button" class="panel-link" data-cube-action="refresh">REFRESH ↻</button><button type="button" class="panel-link" data-cube-action="reset">RESET CUBE</button><button type="button" class="panel-link" data-cube-action="export" disabled>EXPORT CSV ↗</button></div></div>
+      <div class="cube-heading"><div><div class="eyebrow">READ-ONLY / LIVE DATABASE</div><h2 id="cube-title">OLAP Cube Explorer</h2><p>Explore eligible online orders and recorded walk-in sales by channel.</p></div><div class="cube-heading-actions"><span class="cube-rolap-badge">DATABASE ROLAP</span><button type="button" class="panel-link" data-cube-action="refresh">REFRESH ↻</button><button type="button" class="panel-link" data-cube-action="reset">RESET CUBE</button><button type="button" class="panel-link" data-cube-action="export" disabled>EXPORT CSV ↗</button></div></div>
       <form class="cube-controls" data-cube-form>
         <label>FROM<input type="date" name="from" required /></label>
         <label>TO<input type="date" name="to" required /></label>
-        <label>TRANSACTIONS<select name="cubeScope"><option value="all">All eligible orders</option><option value="live">Live orders</option><option value="demo">Demo orders</option></select></label>
         <label>ROWS<select name="cubeRows"></select></label>
         <label>COLUMNS<select name="cubeColumns"></select></label>
         <label>MEASURE<select name="cubeMeasure"></select></label>
@@ -2080,10 +2074,10 @@
         <section class="cube-chart-panel"><div class="eyebrow">BREAKDOWN / SELECTED DIMENSION</div><h3 data-cube-breakdown-title>Product</h3><div data-cube-breakdown><p class="cube-chart-empty">Loading breakdown…</p></div></section>
         <section class="cube-chart-panel cube-heatmap-panel"><div class="eyebrow">TOP DIMENSION PAIRS</div><h3>Top 3 heatmap</h3><div data-cube-heatmap><p class="cube-chart-empty">Loading heatmap…</p></div></section>
       </div>
-      <div class="cube-matrix-heading"><div><div class="eyebrow">PIVOT MATRIX</div><h3>Pivot</h3><p><span data-cube-row-heading>Time / Year</span> × <span data-cube-column-heading>Payment method</span> · cell shades compare values; each cell shows its share of the filtered grand total.</p></div><button type="button" class="table-action" data-cube-action="swap-axes">SWAP ROWS / COLUMNS</button></div>
+      <div class="cube-matrix-heading"><div><div class="eyebrow">PIVOT MATRIX</div><h3>Pivot</h3><p><span data-cube-row-heading>Time / Year</span> × <span data-cube-column-heading>Channel</span> · cell shades compare values; each cell shows its share of the filtered grand total.</p></div><button type="button" class="table-action" data-cube-action="swap-axes">SWAP ROWS / COLUMNS</button></div>
       <div class="cube-table-scroll table-scroll"><table><thead data-cube-matrix-head><tr><th>Rows</th><th>Columns</th><th>Grand total</th></tr></thead><tbody data-cube-matrix-body><tr><td class="empty-table" colspan="3">No facts in this sub-cube.</td></tr></tbody></table></div>
       <div class="cube-pagination"><div><button type="button" class="table-action" data-cube-action="previous-rows" disabled>PREVIOUS ROWS</button><span data-cube-row-pages>Rows 1 / 1</span><button type="button" class="table-action" data-cube-action="next-rows" disabled>NEXT ROWS</button></div><div><button type="button" class="table-action" data-cube-action="previous-columns" disabled>PREVIOUS COLUMNS</button><span data-cube-column-pages>Columns 1 / 1</span><button type="button" class="table-action" data-cube-action="next-columns" disabled>NEXT COLUMNS</button></div></div>
-      <div class="panel-footnote">PIVOT · SLICE · DICE · DRILL-DOWN · ROLL-UP · order value follows the Owner Reports total; all values are aggregated in PostgreSQL.</div>
+      <div class="panel-footnote">PIVOT · SLICE · DICE · DRILL-DOWN · ROLL-UP · Values are aggregated from eligible online orders and recorded walk-in sales.</div>
     </section>`;
   }
   function portalUsersPanel(data) {
@@ -3055,18 +3049,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
     const field = event.target;
     if (!field.closest("[data-cube-form]")) return;
     const name = field.name;
-    if (name === "cubeScope") {
-      olapCubeState.scope = field.value;
-      olapCubeState.from = "";
-      olapCubeState.to = "";
-      olapCubeState.slice = null;
-      olapCubeState.dice = {};
-      olapCubeState.drill = [];
-      olapCubeState.rowPage = 1;
-      olapCubeState.columnPage = 1;
-      void loadOlapCubeMeta();
-      return;
-    }
     if (name === "cubeRows" || name === "cubeColumns") {
       const axis = name === "cubeRows" ? "rows" : "columns";
       const levelKey = axis === "rows" ? "rowLevel" : "columnLevel";
