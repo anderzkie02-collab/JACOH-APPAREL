@@ -20,6 +20,7 @@ const dailySalesSummaryData = require("../db/daily-sales-summary");
 const activityData = require("../db/activity");
 const { roleOf, workspaceAccess, canCallAdminApi, ADMIN_PASSWORD_POLICY } = require("../db/admin-access");
 const { phoneNumber, deliveryAddress } = require("./customer-address");
+const { JACOH_ORGANIZATION_ID } = require("./organization");
 const olapCube = require("./olap-cube");
 
 const MAX_ADMIN_PROFILE_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -647,8 +648,8 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
   const [customerRows] = customerResult;
   const [inquiryRows] = inquiryMetricResult;
   const [activeProductResult, archivedProductResult] = await Promise.all([
-    pool.execute("SELECT p.id,p.seller_id sellerId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.active=1 ORDER BY p.created_at,p.id"),
-    pool.execute("SELECT p.id,p.seller_id sellerId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.active=0 ORDER BY p.updated_at DESC")
+    pool.execute("SELECT p.id,p.seller_id sellerId,p.supplier_id supplierId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.organization_id=? AND p.active=1 ORDER BY p.created_at,p.id", [JACOH_ORGANIZATION_ID]),
+    pool.execute("SELECT p.id,p.seller_id sellerId,p.supplier_id supplierId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.organization_id=? AND p.active=0 ORDER BY p.updated_at DESC", [JACOH_ORGANIZATION_ID])
   ]);
   const [products] = activeProductResult;
   const [archivedRows] = archivedProductResult;
@@ -1875,10 +1876,10 @@ async function dispatchApi(request, response, url, pool) {
 
   const restoreProductRoute = route.match(/^\/api\/products\/([a-z0-9-]+)\/restore$/i);
   if (method === "POST" && restoreProductRoute) {
-    const [rows] = await pool.execute("SELECT id,seller_id,name FROM products WHERE id=? AND active=0 LIMIT 1", [restoreProductRoute[1]]);
+    const [rows] = await pool.execute("SELECT id,seller_id,name FROM products WHERE id=? AND organization_id=? AND active=0 LIMIT 1", [restoreProductRoute[1], JACOH_ORGANIZATION_ID]);
     const product = rows[0];
     if (!product) return fail(response, 404, "Inactive product not found.", "product_not_found");
-    await pool.execute("UPDATE products SET active=1 WHERE id=? AND active=0", [product.id]);
+    await pool.execute("UPDATE products SET active=1 WHERE id=? AND organization_id=? AND active=0", [product.id, JACOH_ORGANIZATION_ID]);
     await activity(pool, user.id, "product.restored", product.name);
     return json(response, 200, { ok: true });
   }
@@ -1886,10 +1887,10 @@ async function dispatchApi(request, response, url, pool) {
   const productRoute = route.match(/^\/api\/products\/([a-z0-9-]+)$/i);
   if (productRoute && method === "PUT") return json(response, 200, await productData.saveProduct(pool, user, productRoute[1], await readJson(request)));
   if (productRoute && method === "DELETE") {
-    const [rows] = await pool.execute("SELECT id,seller_id,stock,name FROM products WHERE id=? AND active=1 LIMIT 1", [productRoute[1]]); const existing = rows[0];
+    const [rows] = await pool.execute("SELECT id,seller_id,stock,name FROM products WHERE id=? AND organization_id=? AND active=1 LIMIT 1", [productRoute[1], JACOH_ORGANIZATION_ID]); const existing = rows[0];
     if (!existing) return fail(response, 404, "Product not found.", "product_not_found");
     if (method === "DELETE") {
-      await pool.execute("UPDATE products SET active=0 WHERE id=?", [existing.id]);
+      await pool.execute("UPDATE products SET active=0 WHERE id=? AND organization_id=?", [existing.id, JACOH_ORGANIZATION_ID]);
       await activity(pool, user.id, "product.archived", existing.name);
       return json(response, 200, { ok: true });
     }
@@ -1897,8 +1898,15 @@ async function dispatchApi(request, response, url, pool) {
   }
 
   if (method === "POST" && route === "/api/suppliers") {
-    const supplier = await inventoryDataLayer().createSupplier(pool, user, await readJson(request));
+    const settings = await readStoreSettings(pool);
+    const supplier = await inventoryDataLayer().createSupplier(pool, user, await readJson(request), settings.couriers);
     return json(response, 201, { ok: true, supplier });
+  }
+  const supplierRoute = route.match(/^\/api\/suppliers\/([a-f0-9]{32})$/i);
+  if (method === "PUT" && supplierRoute) {
+    const settings = await readStoreSettings(pool);
+    const supplier = await inventoryDataLayer().updateSupplier(pool, user, supplierRoute[1], await readJson(request), settings.couriers);
+    return json(response, 200, { ok: true, supplier });
   }
   if (method === "POST" && route === "/api/stock-orders") {
     const settings = await readStoreSettings(pool);

@@ -541,7 +541,7 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
 .workspace-content .table-scroll .table-action { margin: 3px 8px 3px 0; }
 .workspace-content .table-scroll .status-pill { max-width: 100%; }
 .workspace-content .table-scroll .status-pill::before { flex: 0 0 5px; }
-@container portal-table (max-width: 850px) {
+@container portal-table (max-width: 900px) {
   .workspace-content .portal-fit-table, .workspace-content .portal-fit-table tbody { display: block; width: 100%; }
   .workspace-content .portal-fit-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .workspace-content .portal-fit-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; padding: 14px; border-bottom: 1px solid #e3e2db; }
@@ -774,3 +774,9 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
   border-top: 1px solid #e6e5dd;
   margin: 2px 0;
 }
+
+.supplier-address-status { color: #77796f; font-size: 10px; font-weight: 500; letter-spacing: 0; line-height: 1.5; }
+.supplier-address-cell, .supplier-linked-cell { overflow-wrap: anywhere; line-height: 1.5; }
+.missing-supplier-list summary { cursor: pointer; color: #575a42; }
+.missing-supplier-list ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 20px; margin: 8px 0 0; padding-left: 19px; font-weight: 500; letter-spacing: 0; }
+@media (max-width: 760px) { .missing-supplier-list ul { grid-template-columns: 1fr; } }

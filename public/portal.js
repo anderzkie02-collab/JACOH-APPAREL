@@ -185,6 +185,130 @@
     const items = options.map((item) => `<option value="${esc(item.value)}" ${String(item.value) === String(selected) ? "selected" : ""}>${esc(item.label)}</option>`).join("");
     return `<label class="workspace-form-field"><span>${esc(label)}</span><select name="${esc(name)}" ${required ? "required" : ""}>${items}</select></label>`;
   }
+  const supplierAddressCache = { indexPromise: null, areas: new Map() };
+  function loadSupplierLocations() {
+    if (!supplierAddressCache.indexPromise) supplierAddressCache.indexPromise = fetch("/locations/index.json", { cache: "force-cache" }).then((response) => {
+      if (!response.ok) throw new Error("Address list is unavailable.");
+      return response.json();
+    });
+    return supplierAddressCache.indexPromise;
+  }
+  function supplierProvinceOptions(index) {
+    const options = [];
+    for (const region of index.regions) {
+      for (const province of region.provinces) options.push(province);
+      if (region.name === "National Capital Region (NCR)") options.push({ code: region.code, name: "Metro Manila", metro: true });
+      else options.push(...region.independent);
+    }
+    return options;
+  }
+  async function loadSupplierArea(code) {
+    if (!supplierAddressCache.areas.has(code)) {
+      supplierAddressCache.areas.set(code, fetch("/locations/areas/" + encodeURIComponent(code) + ".json", { cache: "force-cache" }).then((response) => {
+        if (!response.ok) throw new Error("Address area is unavailable.");
+        return response.json();
+      }));
+    }
+    return supplierAddressCache.areas.get(code);
+  }
+  function supplierAddressField(name, label, listId, value = "", disabled = false) {
+    return `<label class="workspace-form-field"><span>${esc(label)}</span><input type="text" name="${name}" data-supplier-location="${name}" list="${listId}" value="${esc(value)}" autocomplete="off" required ${disabled ? "disabled" : ""} /><datalist id="${listId}"></datalist></label>`;
+  }
+  function setSupplierDatalist(list, rows, valueOf, labelOf) {
+    list.innerHTML = rows.map((row) => `<option value="${esc(labelOf(row))}" data-code="${esc(valueOf(row))}"></option>`).join("");
+  }
+  async function initializeSupplierAddress(form, supplier) {
+    const province = form.elements.province, city = form.elements.city, barangay = form.elements.barangay;
+    const provinceCode = form.elements.provinceCode, cityCode = form.elements.cityCode, barangayCode = form.elements.barangayCode;
+    const provinceList = form.querySelector("#supplier-provinces"), cityList = form.querySelector("#supplier-cities"), barangayList = form.querySelector("#supplier-barangays");
+    const status = form.querySelector("[data-supplier-address-status]");
+    let currentBarangays = [];
+    let provinceRequest = 0, cityRequest = 0;
+    let index, options;
+    const enableManualAddress = () => {
+      form.dataset.addressFallback = "true";
+      provinceCode.value = ""; cityCode.value = ""; barangayCode.value = "";
+      [province, city, barangay].forEach((field) => { field.disabled = false; });
+      provinceList.replaceChildren(); cityList.replaceChildren(); barangayList.replaceChildren();
+      status.textContent = "The PSA address list could not be loaded. Enter the province, city or municipality, and barangay manually.";
+    };
+    try {
+      index = await loadSupplierLocations();
+      options = supplierProvinceOptions(index);
+      setSupplierDatalist(provinceList, options, (row) => row.code, (row) => row.name);
+      if (supplier?.province || supplier?.provinceCode) {
+        const selectedProvince = options.find((row) => (supplier.provinceCode && row.code === supplier.provinceCode) || (!supplier.provinceCode && row.name === supplier.province));
+        if (selectedProvince) {
+          province.value = selectedProvince.name;
+          provinceCode.value = selectedProvince.code;
+          const region = index.regions.find((row) => row.code === selectedProvince.code && row.name === "National Capital Region (NCR)");
+          const area = region ? { cities: region.independent } : await loadSupplierArea(selectedProvince.code);
+          const cities = area.cities || [];
+          setSupplierDatalist(cityList, cities, (row) => row.code, (row) => row.name);
+          city.disabled = false;
+          const selectedCity = cities.find((row) => (supplier.cityCode && row.code === supplier.cityCode) || (!supplier.cityCode && row.name === supplier.city));
+          if (selectedCity) {
+            city.value = selectedCity.name;
+            cityCode.value = selectedCity.code;
+            const cityArea = region ? await loadSupplierArea(selectedCity.code) : area;
+            const cityRecord = cityArea.cities.find((row) => row.code === selectedCity.code);
+            const barangays = cityRecord?.barangays || [];
+            currentBarangays = barangays;
+            setSupplierDatalist(barangayList, barangays, (row) => row[0], (row) => row[1]);
+            barangay.disabled = false;
+            const selectedBarangay = barangays.find((row) => (supplier.barangayCode && row[0] === supplier.barangayCode) || (!supplier.barangayCode && row[1] === supplier.barangay));
+            if (selectedBarangay) { barangay.value = selectedBarangay[1]; barangayCode.value = selectedBarangay[0]; }
+          }
+        }
+      }
+      status.textContent = "Locations: Philippine Statistics Authority PSGC, June 2026.";
+    } catch {
+      enableManualAddress();
+      return;
+    }
+    province.addEventListener("input", async () => {
+      const request = ++provinceRequest;
+      ++cityRequest;
+      provinceCode.value = ""; city.value = ""; cityCode.value = ""; city.disabled = true;
+      barangay.value = ""; barangayCode.value = ""; barangay.disabled = true; currentBarangays = [];
+      cityList.replaceChildren(); barangayList.replaceChildren();
+      const selected = options.find((row) => row.name.toLocaleLowerCase() === province.value.trim().toLocaleLowerCase());
+      if (!selected) return;
+      province.value = selected.name; provinceCode.value = selected.code;
+      try {
+        const region = index.regions.find((row) => row.code === selected.code && row.name === "National Capital Region (NCR)");
+        const area = region ? { cities: region.independent } : await loadSupplierArea(selected.code);
+        if (request !== provinceRequest || provinceCode.value !== selected.code) return;
+        setSupplierDatalist(cityList, area.cities || [], (row) => row.code, (row) => row.name);
+        city.disabled = false;
+      } catch { enableManualAddress(); }
+    });
+    city.addEventListener("input", async () => {
+      const request = ++cityRequest;
+      cityCode.value = ""; barangay.value = ""; barangayCode.value = ""; barangay.disabled = true; barangayList.replaceChildren();
+      const selectedProvince = options.find((row) => row.code === provinceCode.value);
+      if (!selectedProvince) return;
+      try {
+        const region = index.regions.find((row) => row.code === selectedProvince.code && row.name === "National Capital Region (NCR)");
+        const area = region ? { cities: region.independent } : await loadSupplierArea(selectedProvince.code);
+        if (request !== cityRequest || provinceCode.value !== selectedProvince.code) return;
+        const selectedCity = (area.cities || []).find((row) => row.name.toLocaleLowerCase() === city.value.trim().toLocaleLowerCase());
+        if (!selectedCity) return;
+        city.value = selectedCity.name; cityCode.value = selectedCity.code;
+        const cityArea = region ? await loadSupplierArea(selectedCity.code) : area;
+        if (request !== cityRequest || cityCode.value !== selectedCity.code) return;
+        const cityRecord = cityArea.cities.find((row) => row.code === selectedCity.code);
+        currentBarangays = cityRecord?.barangays || [];
+        setSupplierDatalist(barangayList, currentBarangays, (row) => row[0], (row) => row[1]);
+        barangay.disabled = false;
+      } catch { enableManualAddress(); }
+    });
+    barangay.addEventListener("input", () => {
+      barangayCode.value = "";
+      const selected = currentBarangays.find((row) => row[1].toLocaleLowerCase() === barangay.value.trim().toLocaleLowerCase());
+      if (selected) { barangay.value = selected[1]; barangayCode.value = selected[0]; }
+    });
+  }
   function openWorkspaceForm(panelId, formType, title, description, fields, submitLabel = "SAVE") {
     const slot = root.querySelector("#workspace-form-slot");
     if (!slot) return;
@@ -237,7 +361,9 @@
     const options = dashboardData.productOptions;
     const defaults = options.defaults;
     const variants = item ? item.variants.map(variant => ({ ...variant, hex: item.colors.find(color => color.name === variant.color)?.hex || defaults.variant.hex })) : [defaults.variant];
+    const supplierChoices = [{ value: "", label: "Select supplier" }, ...(dashboardData.suppliers || []).filter((supplier) => supplier.active).map((supplier) => ({ value: supplier.id, label: supplier.name }))];
     const fields = formField("name", "PRODUCT NAME", { value: item?.name || "", maxlength: 160 }) +
+      selectField("supplierId", "SUPPLIER", supplierChoices, item?.supplierId || "") +
       selectField("category", "CATEGORY", dashboardData.productCategories.map(value => ({ value, label: value })), item?.category || defaults.category) +
       formField("price", "PRICE (₱)", { type: "number", min: 0, max: 10000000, step: 1, value: item?.price ?? "" }) +
       formField("costPrice", "COST PRICE (₱)", { type: "number", min: 0, max: 10000000, step: "0.01", value: item?.costPrice ?? "" }) +
@@ -250,6 +376,7 @@
     openWorkspaceForm("products", item ? "product-edit" : "product-create", item ? "EDIT PRODUCT" : "ADD PRODUCT", "Manage product details, Active/Inactive status, and stock by color and size.", fields, "SAVE PRODUCT");
     const form = root.querySelector("[data-workspace-form]");
     if (item && form) { form.dataset.recordId = item.id; form.dataset.updatedAt = item.updatedAt; }
+    if (!supplierChoices.some((supplier) => supplier.value)) root.querySelector('#workspace-form-slot [type="submit"]').disabled = true;
     updateProductStockTotal();
   }
   function openPasswordForm() {
@@ -1222,6 +1349,10 @@
     return products.map(item => '<tr><td><div class="product-cell"><img src="' + esc(item.image) + '" alt="" /><div><strong>' + esc(item.name) + '</strong><small>' + esc(item.sku) + '</small></div></div></td><td>' + esc(item.category) + '</td><td>' + money(item.price) + '</td><td>' + new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(item.costPrice) + '</td><td>' + item.variantCount + '</td><td>' + item.stock + '</td><td><span class="status-pill ' + (item.active ? "status-done" : "status-new") + '">' + esc(item.status) + '</span></td><td>' + (canManage ? '<button class="table-action" type="button" data-action="edit-product" data-id="' + esc(item.id) + '">EDIT ↗</button>' : 'VIEW ONLY') + '</td></tr>').join("");
   }
   function productCatalogPanel(data) {
+    const missingSupplierProducts = data.productsWithoutSupplier || [];
+    const missingSupplierNote = data.access.role === "owner" && missingSupplierProducts.length
+      ? '<details class="panel-footnote missing-supplier-list"><summary>' + missingSupplierProducts.length + ' products need a supplier</summary><ul>' + missingSupplierProducts.map((item) => '<li>' + esc(item.name) + ' · ' + esc(item.sku) + '</li>').join("") + '</ul></details>'
+      : "";
     return '<section class="dashboard-panel table-panel module-panel" id="product-catalog"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">CATALOG</div><h2>PRODUCT</h2></div>' +
       (data.access.canManageProducts ? '<button class="panel-link" type="button" data-action="add-product">ADD PRODUCT ↗</button>' : "") +
       '</div><div class="product-catalog-filters">' +
@@ -1229,7 +1360,7 @@
       selectField("productCategory", "CATEGORY", [{ value: "", label: "All categories" }, ...data.productCategories.map(value => ({ value, label: value }))], "", false) +
       selectField("productStatus", "STATUS", [{ value: "", label: "All statuses" }, ...data.productOptions.statuses.map(value => ({ value, label: value }))], "", false) +
       selectField("productSort", "SORT", data.productOptions.sorts, data.productOptions.sorts[0].value) +
-      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>PRICE</th><th>COST PRICE</th><th>VARIANTS</th><th>TOTAL STOCK</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody data-product-catalog-rows></tbody></table></div><div class="panel-footnote">INACTIVE PRODUCTS ARE HIDDEN FROM THE SHOP. TOTAL STOCK IS THE SUM OF VARIANT STOCK.</div></section>';
+      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>PRICE</th><th>COST PRICE</th><th>VARIANTS</th><th>TOTAL STOCK</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody data-product-catalog-rows></tbody></table></div>' + missingSupplierNote + '<div class="panel-footnote">INACTIVE PRODUCTS ARE HIDDEN FROM THE SHOP. TOTAL STOCK IS THE SUM OF VARIANT STOCK.</div></section>';
   }
   function applyProductFilters() {
     const panel = root.querySelector("#product-catalog");
@@ -1582,13 +1713,13 @@
     }
   }
   function inventoryVariantRows(variants) {
-    if (!variants.length) return '<tr><td colspan="8" class="empty-table">No active product variants.</td></tr>';
+    if (!variants.length) return '<tr><td colspan="9" class="empty-table">No active product variants.</td></tr>';
     return variants.map((item) => {
       const statusClass = item.status === "In Stock" ? "status-done" : "status-new";
-      const term = [item.productName,item.sku,item.color,item.size,item.category,item.supplier].join(" ");
+      const term = [item.productName,item.sku,item.color,item.size,item.category,item.supplier,item.courier].join(" ");
       return '<tr data-inventory-row data-search-row="' + esc(term) + '" data-category="' + esc(item.category) + '" data-size="' + esc(item.size) + '" data-supplier="' + esc(item.supplier) + '" data-status="' + esc(item.status) + '">' +
         '<td><strong>' + esc(item.productName) + '</strong></td><td>' + esc(item.sku) + '</td><td>' + esc(item.color) + '</td><td>' + esc(item.size) + '</td>' +
-        '<td>' + esc(item.category) + '</td><td>' + item.stock + '</td><td>' + esc(item.supplier || "—") + '</td>' +
+        '<td>' + esc(item.category) + '</td><td>' + item.stock + '</td><td>' + esc(item.supplier || "—") + '</td><td>' + esc(item.courier || "—") + '</td>' +
         '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td></tr>';
     }).join("");
   }
@@ -1621,7 +1752,6 @@
   function inventoryPanel(data) {
     const variants = data.inventoryVariants || [];
     const suppliers = data.suppliers || [];
-    const activeSuppliers = suppliers.filter((item) => item.active);
     const categories = [...new Set(variants.map((item) => item.category))].filter(Boolean).sort();
     const sizes = [...new Set(variants.map((item) => item.size))].filter(Boolean).sort();
     const supplierNames = [...new Set([...suppliers.map((item) => item.name), ...variants.map((item) => item.supplier).filter(Boolean)])].sort();
@@ -1629,9 +1759,17 @@
     const filterSuppliers = [{ value: "", label: "All suppliers" }, ...supplierNames.map((value) => ({ value, label: value }))];
     const filterSizes = [{ value: "", label: "All sizes" }, ...sizes.map((value) => ({ value, label: value }))];
     const tabs = options.tabs.map((tab) => '<button type="button" class="' + (tab.id === activeInventoryTab ? "active" : "") + '" data-inventory-tab="' + esc(tab.id) + '" role="tab" aria-selected="' + (tab.id === activeInventoryTab) + '" aria-controls="' + esc(tab.id) + '">' + esc(tab.label.toUpperCase()) + '</button>').join("");
+    const canManageSuppliers = data.access.role === "owner";
     const supplierRows = suppliers.length
-      ? suppliers.map((item) => '<tr><td><strong>' + esc(item.name) + '</strong>' + (item.active ? "" : '<small>Inactive</small>') + '</td><td>' + esc(item.phone || "—") + '</td><td>' + esc(item.email || "—") + '</td></tr>').join("")
-      : '<tr><td colspan="3" class="empty-table">Add a supplier to keep supplier contacts with stock orders.</td></tr>';
+      ? suppliers.map((item) => {
+        const linkedProducts = (item.linkedProducts || []).map((product) => product.name).join(", ") || "—";
+        return '<tr><td><strong>' + esc(item.name) + '</strong><small>' + esc(item.contactPerson || "Contact person not recorded") + '</small></td>' +
+          '<td>' + esc(item.phone || "—") + '<small>' + esc(item.email || "—") + '</small></td>' +
+          '<td class="supplier-address-cell">' + esc(item.address || "Address not recorded") + '</td>' +
+          '<td>' + esc(item.inboundCourier || "—") + '</td><td class="supplier-linked-cell">' + esc(linkedProducts) + '</td>' +
+          (canManageSuppliers ? '<td><button class="table-action" type="button" data-action="edit-supplier" data-id="' + esc(item.id) + '">EDIT ↗</button></td>' : "") + '</tr>';
+      }).join("")
+      : '<tr><td class="empty-table" colspan="' + (canManageSuppliers ? "6" : "5") + '">Suppliers will appear here when the Owner adds them.</td></tr>';
     const delayedNotice = data.delayedStockOrders
       ? '<p class="panel-footnote"><span class="status-pill status-new">' + Number(data.delayedStockOrders) + ' DELAYED STOCK ORDER' + (Number(data.delayedStockOrders) === 1 ? "" : "S") + '</span> · Expected arrival has passed and the order is not yet received.</p>'
       : "";
@@ -1643,16 +1781,17 @@
       selectField("inventorySize", "SIZE", filterSizes, "", false) +
       selectField("inventorySupplier", "SUPPLIER", filterSuppliers, "", false) +
       selectField("inventoryStatus", "STATUS", [{ value: "", label: "All statuses" }, ...options.statuses.map((value) => ({ value, label: value }))], "", false) +
-      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>COLOR</th><th>SIZE</th><th>CATEGORY</th><th>STOCK</th><th>SUPPLIER</th><th>STATUS</th></tr></thead><tbody>' +
+      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>COLOR</th><th>SIZE</th><th>CATEGORY</th><th>STOCK</th><th>SUPPLIER</th><th>INBOUND COURIER</th><th>STATUS</th></tr></thead><tbody>' +
       inventoryVariantRows(variants) + '</tbody></table></div><div class="panel-footnote">LOW STOCK THRESHOLD · ' + Number(options.threshold) + ' UNITS · STATUS IS CALCULATED FROM STORE SETTINGS</div></section>' +
       '<section data-inventory-section="stock-orders" id="stock-orders" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INBOUND / PURCHASE ORDERS</div><h3>STOCK ORDERS</h3></div>' +
       (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-stock-order">NEW STOCK ORDER ↗</button>' : "") +
       '</div>' + delayedNotice + '<p class="panel-footnote">Suppliers are contacted outside the system (message, call or email). Update the status here when the supplier confirms.</p>' +
       '<div class="table-scroll"><table><thead><tr><th>PO ID / ITEMS</th><th>SUPPLIER</th><th>TOTAL ITEMS</th><th>TOTAL QUANTITY</th><th>DATE ORDERED</th><th>EXPECTED ARRIVAL</th><th>COURIER</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>' +
       stockOrderRows(data.stockOrders || [], data.access.role === "owner") + '</tbody></table></div>' +
-      '<div class="panel-heading panel-heading-table"><div><div class="eyebrow">CONTACT DIRECTORY</div><h3>SUPPLIERS</h3></div>' +
-      (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-supplier">ADD SUPPLIER ↗</button>' : "") +
-      '</div><div class="table-scroll"><table><thead><tr><th>SUPPLIER</th><th>PHONE</th><th>EMAIL</th></tr></thead><tbody>' + supplierRows + '</tbody></table></div></section>' +
+      '</section>' +
+      '<section data-inventory-section="suppliers" id="suppliers" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INBOUND / CONTACT DIRECTORY</div><h3>SUPPLIERS (' + suppliers.length + ')</h3></div>' +
+      (canManageSuppliers ? '<button class="panel-link" type="button" data-action="add-supplier">ADD SUPPLIER ↗</button>' : "") +
+      '</div><div class="table-scroll"><table><thead><tr><th>SUPPLIER / CONTACT</th><th>PHONE / EMAIL</th><th>ADDRESS</th><th>INBOUND COURIER</th><th>LINKED PRODUCTS</th>' + (canManageSuppliers ? '<th>ACTIONS</th>' : "") + '</tr></thead><tbody>' + supplierRows + '</tbody></table></div></section>' +
       '<section data-inventory-section="stock-received" id="stock-received" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INVENTORY / RECEIPTS</div><h3>STOCK RECEIVED</h3></div>' +
       (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-inventory-receipt">RECEIVE STOCK ↗</button>' : "") +
       '</div><div class="product-catalog-filters">' +
@@ -1759,12 +1898,27 @@
       root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
     }
   }
-  function openSupplierForm() {
-    const fields = formField("name", "SUPPLIER NAME", { maxlength: 120 }) +
-      formField("phone", "PHONE", { required: false, maxlength: 40 }) +
-      formField("email", "EMAIL", { type: "email", required: false, maxlength: 254 });
-    openWorkspaceForm("inventory", "supplier", "ADD SUPPLIER", "Save supplier contact details for stock orders.", fields, "SAVE SUPPLIER");
-    setInventoryTab("stock-orders");
+  function openSupplierForm(supplierId = "") {
+    const supplier = supplierId ? (dashboardData.suppliers || []).find((row) => row.id === supplierId) : null;
+    if (supplierId && !supplier) return notify("That supplier could not be found.", "workspace-message");
+    const courierOptions = [{ value: "", label: "Choose inbound courier" }, ...(dashboardData.inventoryOptions.couriers || []).map((courier) => ({ value: courier.name, label: courier.name }))];
+    const fields = formField("name", "SUPPLIER NAME", { value: supplier?.name || "", maxlength: 120 }) +
+      formField("contactPerson", "CONTACT PERSON", { value: supplier?.contactPerson || "", maxlength: 120 }) +
+      formField("phone", "PHONE NUMBER", { value: supplier?.phone || "", type: "tel", maxlength: 18, placeholder: "09XXXXXXXXX" }) +
+      formField("email", "EMAIL", { value: supplier?.email || "", type: "email", maxlength: 254 }) +
+      supplierAddressField("province", "PROVINCE", "supplier-provinces", supplier?.province || "") +
+      supplierAddressField("city", "CITY / MUNICIPALITY", "supplier-cities", supplier?.city || "", true) +
+      supplierAddressField("barangay", "BARANGAY", "supplier-barangays", supplier?.barangay || "", true) +
+      `<input type="hidden" name="provinceCode" value="${esc(supplier?.provinceCode || "")}" /><input type="hidden" name="cityCode" value="${esc(supplier?.cityCode || "")}" /><input type="hidden" name="barangayCode" value="${esc(supplier?.barangayCode || "")}" />` +
+      formField("streetAddress", "STREET OR BUILDING", { value: supplier?.streetAddress || "", maxlength: 180 }) +
+      formField("postalCode", "ZIP / POSTAL CODE (OPTIONAL)", { value: supplier?.postalCode || "", required: false, maxlength: 16 }) +
+      selectField("inboundCourier", "USUAL INBOUND COURIER", courierOptions, supplier?.inboundCourier || "") +
+      `<p class="workspace-form-field workspace-form-field-wide supplier-address-status" data-supplier-address-status>Loading PSA address list…</p>`;
+    openWorkspaceForm("inventory", supplier ? "supplier-edit" : "supplier", supplier ? "EDIT SUPPLIER" : "ADD SUPPLIER", "Save supplier contact and inbound delivery details. Link products by choosing this supplier in the product form.", fields, supplier ? "SAVE SUPPLIER" : "ADD SUPPLIER");
+    const form = root.querySelector('#workspace-form-slot [data-workspace-form]');
+    if (supplier && form) form.dataset.recordId = supplier.id;
+    if (form) void initializeSupplierAddress(form, supplier);
+    setInventoryTab("suppliers");
   }
   function inquiryPanel(inquiries, reviews, feedbackTabs, selectedTab = "inquiries") {
     const activeTab = selectedTab === "reviews" ? "reviews" : "inquiries";
@@ -2447,8 +2601,20 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         await refreshDashboard("Stock received and recorded.", root.querySelector("#workspace-form-slot")?.dataset.panel || "inventory"); return;
       }
       if (form.dataset.workspaceForm === "supplier") {
-        await api.request("/api/suppliers", { method: "POST", body: JSON.stringify({ name: values.name, phone: values.phone, email: values.email }) });
-        await refreshDashboard("Supplier saved.", "inventory"); return;
+        const supplier = { name: values.name, contactPerson: values.contactPerson, phone: values.phone, email: values.email,
+          province: values.province, provinceCode: values.provinceCode, city: values.city, cityCode: values.cityCode,
+          barangay: values.barangay, barangayCode: values.barangayCode, streetAddress: values.streetAddress,
+          postalCode: values.postalCode, inboundCourier: values.inboundCourier };
+        await api.request("/api/suppliers", { method: "POST", body: JSON.stringify(supplier) });
+        await refreshDashboard("Supplier saved.", "inventory"); setInventoryTab("suppliers"); return;
+      }
+      if (form.dataset.workspaceForm === "supplier-edit") {
+        const supplier = { name: values.name, contactPerson: values.contactPerson, phone: values.phone, email: values.email,
+          province: values.province, provinceCode: values.provinceCode, city: values.city, cityCode: values.cityCode,
+          barangay: values.barangay, barangayCode: values.barangayCode, streetAddress: values.streetAddress,
+          postalCode: values.postalCode, inboundCourier: values.inboundCourier };
+        await api.request("/api/suppliers/" + encodeURIComponent(form.dataset.recordId), { method: "PUT", body: JSON.stringify(supplier) });
+        await refreshDashboard("Supplier updated.", "inventory"); setInventoryTab("suppliers"); return;
       }
       if (form.dataset.workspaceForm === "stock-order") {
         const items = [...form.querySelectorAll("[data-stock-order-item]")].map((row) => {
@@ -2473,7 +2639,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
           stock: Number(row.querySelector('[name="variantStock"]').value),
           expectedStock: row.dataset.variantId ? Number(row.dataset.originalStock) : undefined
         }));
-        const product = { name: values.name, category: values.category, price: Number(values.price), costPrice: Number(values.costPrice), image: values.image, description: values.description, status: values.status, variants, expectedUpdatedAt: form.dataset.updatedAt };
+        const product = { name: values.name, supplierId: values.supplierId, category: values.category, price: Number(values.price), costPrice: Number(values.costPrice), image: values.image, description: values.description, status: values.status, variants, expectedUpdatedAt: form.dataset.updatedAt };
         const editing = form.dataset.workspaceForm === "product-edit";
         await api.request(editing ? "/api/products/" + encodeURIComponent(form.dataset.recordId) : "/api/products", { method: editing ? "PUT" : "POST", body: JSON.stringify(product) });
         await refreshDashboard("Product saved.", "products");
@@ -2692,6 +2858,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       if (action === "restock-pick" || action === "restock" || action === "add-inventory-receipt") { openStockForm(button.dataset.id || ""); return; }
       if (action === "add-stock-order") { openStockOrderForm(); return; }
       if (action === "add-supplier") { openSupplierForm(); return; }
+      if (action === "edit-supplier") { openSupplierForm(button.dataset.id); return; }
       if (action === "receive-stock-order") {
         if (!window.confirm("Mark this supplier order as received and add its quantities to inventory?")) return;
         await api.request("/api/stock-orders/" + encodeURIComponent(button.dataset.id), { method: "PATCH", body: JSON.stringify({ status: "received" }) });
