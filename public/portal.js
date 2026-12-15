@@ -776,13 +776,9 @@
       const dimension = cubeDimension(dimensionId);
       const path = olapCubeState.drill.filter((item) => item.axis === axis);
       if (!dimension) return '<div class="cube-breadcrumb"><span>DRILL-DOWN / ' + (axis === "rows" ? "ROWS" : "COLUMNS") + '</span><strong>All</strong></div>';
-      const level = olapCubeState[axis === "rows" ? "rowLevel" : "columnLevel"];
-      const levelIndex = dimension.levels.findIndex((item) => item.id === level);
-      const next = levelIndex >= 0 ? dimension.levels[levelIndex + 1] : null;
       const crumbs = ['<strong>All ' + esc(dimension.label) + "</strong>", ...path.map((item) => "<span>›</span><strong>" + esc(item.label) + "</strong>")].join("");
       return '<div class="cube-breadcrumb"><span>DRILL-DOWN / ' + (axis === "rows" ? "ROWS" : "COLUMNS") + "</span>" + crumbs +
-        '<small>' + (next ? 'Choose a pivot label to open ' + esc(next.label) : 'Deepest level') + '</small>' +
-        '<button type="button" class="table-action" data-cube-action="roll-up" data-axis="' + axis + '"' + (path.length ? '' : ' disabled') + '>ROLL-UP</button></div>';
+        (path.length ? '<button type="button" class="table-action" data-cube-action="roll-up" data-axis="' + axis + '">ROLL-UP</button>' : "") + "</div>";
     }).join("");
   }
   function updateCubeDiceCount() {
@@ -954,16 +950,9 @@
     if (heading) heading.textContent = rowLabel + " / " + cubeLevelLabel(data.rowsDimension, data.rowLevel);
     const columnHeading = panel.querySelector("[data-cube-column-heading]");
     if (columnHeading) columnHeading.textContent = columnLabel + " / " + cubeLevelLabel(data.columnsDimension, data.columnLevel);
-    const nextLevelFor = (dimensionId, levelId) => {
-      const levels = cubeDimension(dimensionId)?.levels || [];
-      const index = levels.findIndex((item) => item.id === levelId);
-      return index >= 0 ? levels[index + 1] : null;
-    };
-    const rowNext = nextLevelFor(data.rowsDimension, data.rowLevel);
-    const columnNext = nextLevelFor(data.columnsDimension, data.columnLevel);
     const head = panel.querySelector("[data-cube-matrix-head]");
     if (head) head.innerHTML = "<tr><th>" + esc(rowLabel) + "</th>" + columns.map((item) =>
-      '<th>' + (columnNext ? '<button type="button" data-cube-action="drill-column" data-key="' + esc(item.key) + '" data-label="' + esc(item.label) + '" title="Drill down to ' + esc(columnNext.label) + '">' + esc(item.label) + ' ↓</button>' : esc(item.label)) + '</th>').join("") +
+      '<th><button type="button" data-cube-action="drill-column" data-key="' + esc(item.key) + '" data-label="' + esc(item.label) + '">' + esc(item.label) + "</button></th>").join("") +
       "<th>Grand total</th></tr>";
     const body = panel.querySelector("[data-cube-matrix-body]");
     if (body) {
@@ -975,13 +964,12 @@
           const value = Number(cell.value) || 0;
           const strength = Math.max(0.03, Math.min(0.42, Math.abs(value) / maxCell * 0.42));
           const share = data.grandTotal ? (value / Number(data.grandTotal) * 100) : 0;
-          const cellTag = rowNext || columnNext ? 'button' : 'span';
-          return '<td data-label="' + esc(column.label) + '" style="--cube-heat:' + strength + '"><' + cellTag + (cellTag === 'button' ? ' type="button" data-cube-action="drill-cell"' : '') + ' class="cube-cell-value" data-row-key="' +
+          return '<td data-label="' + esc(column.label) + '" style="--cube-heat:' + strength + '"><button type="button" class="cube-cell-value" data-cube-action="drill-cell" data-row-key="' +
             esc(row.key) + '" data-row-label="' + esc(row.label) + '" data-column-key="' + esc(column.key) + '" data-column-label="' + esc(column.label) + '">' +
-            "<strong>" + esc(cubeValue(value)) + "</strong><small>" + share.toFixed(1) + "%</small></" + cellTag + "></td>";
+            "<strong>" + esc(cubeValue(value)) + "</strong><small>" + share.toFixed(1) + "%</small></button></td>";
         }).join("");
-        return '<tr><th>' + (rowNext ? '<button type="button" data-cube-action="drill-row" data-key="' + esc(row.key) + '" data-label="' + esc(row.label) + '" title="Drill down to ' + esc(rowNext.label) + '">' +
-          esc(row.label) + ' ↓</button>' : esc(row.label)) + "</th>" + cells + '<td data-label="Grand total"><strong>' + esc(cubeValue(rowValue)) + "</strong></td></tr>";
+        return '<tr><th><button type="button" data-cube-action="drill-row" data-key="' + esc(row.key) + '" data-label="' + esc(row.label) + '">' +
+          esc(row.label) + "</button></th>" + cells + '<td data-label="Grand total"><strong>' + esc(cubeValue(rowValue)) + "</strong></td></tr>";
       }).join("");
       const columnTotals = columns.map((column) => {
         const item = columnMap.get(column.key);
@@ -1157,18 +1145,11 @@
       const changes = [];
       if (rowDimension && button.dataset.rowKey !== "__all__") {
         const index = rowDimension.levels.findIndex((item) => item.id === rowLevel);
-        const nextLevel = index >= 0 ? rowDimension.levels[index + 1]?.id : null;
-        if (nextLevel) changes.push({ axis: "rows", dimension: currentRows, level: rowLevel, value: button.dataset.rowKey, label: button.dataset.rowLabel, nextLevel });
+        changes.push({ axis: "rows", dimension: currentRows, level: rowLevel, value: button.dataset.rowKey, label: button.dataset.rowLabel, nextLevel: rowDimension.levels[index + 1]?.id || rowLevel });
       }
       if (columnDimension && button.dataset.columnKey !== "__all__") {
         const index = columnDimension.levels.findIndex((item) => item.id === columnLevel);
-        const nextLevel = index >= 0 ? columnDimension.levels[index + 1]?.id : null;
-        if (nextLevel) changes.push({ axis: "columns", dimension: currentColumns, level: columnLevel, value: button.dataset.columnKey, label: button.dataset.columnLabel, nextLevel });
-      }
-      if (!changes.length) {
-        const status = root.querySelector("[data-cube-status]");
-        if (status) status.textContent = "Both axes are at their deepest level. Use Roll Up to return.";
-        return true;
+        changes.push({ axis: "columns", dimension: currentColumns, level: columnLevel, value: button.dataset.columnKey, label: button.dataset.columnLabel, nextLevel: columnDimension.levels[index + 1]?.id || columnLevel });
       }
       for (const item of changes) {
         olapCubeState.drill.push(item);
