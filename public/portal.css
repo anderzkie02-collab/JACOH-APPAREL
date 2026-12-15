@@ -782,7 +782,21 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
 @media (max-width: 760px) { .missing-supplier-list ul { grid-template-columns: 1fr; } }
 .stock-order-line { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; padding: 14px 0; border-bottom: 1px solid #dcdad1; min-width: 0; }
 .stock-order-line > :last-child { justify-self: start; }
-.stock-size-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 10px; }
+.stock-size-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  grid-auto-rows: 1fr;
+  align-items: stretch;
+  gap: 12px;
+}
+.stock-size-grid .workspace-form-field {
+  grid-template-rows: 1fr auto;
+  align-content: stretch;
+  line-height: 1.4;
+  letter-spacing: .06em;
+  overflow-wrap: anywhere;
+}
+.stock-size-grid .workspace-form-field input { display: block; min-width: 0; }
 .stock-size-grid .workspace-form-field, .stock-order-line > *, .product-variants-editor { min-width: 0; }
 .workspace-form-grid > .product-variants-editor { grid-column: 1 / -1; }
 .stock-detail-line { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 0; border-bottom: 1px solid #dcdad1; overflow-wrap: anywhere; }
