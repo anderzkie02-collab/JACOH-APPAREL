@@ -467,12 +467,18 @@
   }
   function reportChart(rows, breakdownLabel) {
     if (!rows.length) return '<p class="empty-table">No sales rows for this selection.</p>';
-    const maximum = Math.max(1, ...rows.map(row => Number(row.revenue) || 0));
-    return '<div class="sales-chart" role="img" aria-label="' + esc("Sales revenue by " + breakdownLabel) +
-      '" style="grid-template-columns:repeat(' + rows.length + ',minmax(0,1fr));column-gap:' + Math.min(10, 100 / rows.length) + 'px">' +
-      rows.map(row => '<div class="chart-column" title="' + esc(row.label + " · " + money(row.revenue)) +
-        '"><span style="height:' + Math.max(2, (Number(row.revenue) || 0) / maximum * 100) +
-        '%"></span><small>' + esc(String(row.label)) + '</small></div>').join("") + '</div>';
+    const granularity = breakdownLabel === "Month" ? "month" : breakdownLabel === "Year" ? "year" : "day";
+    const maxLabel = rows.length > 4 ? 12 : 20;
+    const values = rows.map(row => {
+      const fullLabel = String(row.label || row.key || "");
+      const dayLabel = breakdownLabel === "Date" && /^\d{4}-\d{2}-\d{2}$/.test(fullLabel)
+        ? new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(fullLabel + "T00:00:00Z"))
+        : fullLabel;
+      const characters = Array.from(dayLabel);
+      const label = characters.length > maxLabel ? characters.slice(0, maxLabel - 1).join("") + "…" : dayLabel;
+      return { day: row.key, label, tooltipLabel: fullLabel, revenue: row.revenue };
+    });
+    return dashboardSalesChart(values, breakdownLabel, granularity, "Sales by " + breakdownLabel);
   }
   function reportTopPerformers(rows) {
     if (!rows.length) return '<p class="empty-table">Top performers appear after completed sales.</p>';
@@ -528,7 +534,8 @@
       '<div class="dashboard-grid dashboard-grid-secondary">' +
       '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">SALES BY BREAKDOWN</div><h2>' +
       esc(current.breakdownLabel || "Date") + '</h2></div></div>' +
-      reportChart(current.chartRows || [], current.breakdownLabel || "date") + '</section>' +
+      reportChart(current.chartRows || [], current.breakdownLabel || "Date") +
+      '<div class="chart-foot"><span>REVENUE BY ' + esc(String(current.breakdownLabel || "Date").toUpperCase()) + '</span><span>PHP</span></div></section>' +
       '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">TOP PERFORMERS</div><h2>By sales revenue</h2></div></div>' +
       reportTopPerformers(current.topPerformers || []) + '</section></div>' +
       '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">SALES BREAKDOWN</div><h2>Units, revenue and gross profit</h2></div></div>' +
@@ -2219,7 +2226,7 @@
       </section>
     </div>`;
   }
-function dashboardSalesChart(values, periodLabel, granularity = "day") {
+function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitle = "Sales over time") {
     const rows = values || [];
     if (!rows.length) return '<p class="empty-table">Sales will appear after completed transactions.</p>';
     const max = Math.max(1, ...rows.map(item => Number(item.revenue) || 0));
@@ -2230,8 +2237,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       const y = 230 - i * 47.5;
       return '<line x1="70" x2="750" y1="'+y+'" y2="'+y+'" stroke="currentColor" opacity=".12"/><text x="60" y="'+(y+4)+'" text-anchor="end">'+esc(new Intl.NumberFormat("en-PH",{notation:"compact"}).format(max*i/4))+'</text>';
     }).join("");
-    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
-    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>Sales over time — vertical bars, PHP</title>'+grid+marks+'</svg>';
+    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(point.item.tooltipLabel || String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
+    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>'+esc(chartTitle)+' — vertical bars, PHP</title>'+grid+marks+'</svg>';
   }
 
   function dashboardCategoryChart(values) {
