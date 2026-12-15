@@ -51,6 +51,7 @@ test("Staff direct API writes and private reads are denied before business datab
       if (name === "./security") return securityStub;
       if (name === "../db/admin-access") return policy;
       if (name === "../db/products") return require("../db/products");
+      if (name === "../db/fifo") return {};
       if (name === "../db/customer-directory" || name === "../db/walk-in-sales" || name === "../db/sales-history" || name === "../db/daily-sales-summary" || name === "../db/activity") return {};
       if (name === "./organization") return { JACOH_ORGANIZATION_ID: "ee005c04-c44b-4db4-9964-eb3c41bd1534" };
       if (name === "../db/inventory") return {};

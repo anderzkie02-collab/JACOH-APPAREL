@@ -23,7 +23,7 @@ function workspace(role) {
   const root = {
     dataset: { activeWorkspacePanel: "overview", workspaceRole: access.role },
     querySelector(selector) {
-      if (selector === "[data-dashboard-search]") return search;
+      if (selector === "[data-global-search]") return search;
       if (selector === ".workspace-main") return main;
       return null;
     },
@@ -36,11 +36,13 @@ function workspace(role) {
     root, location, window, document: { hidden: false },
     history: { pushState(state, title, url) { location.hash = url.slice(url.indexOf("#")); }, replaceState(state, title, url) { location.hash = url.slice(url.indexOf("#")); } },
     dashboardData: { access }, dashboardRequests: 0, dashboardSequence: 0, workspaceNavigationSequence: 0,
+    dashboardPeriodSequence: 0, activityRequestSequence: 0, activeInventoryTab: "inventory-list",
     olapSequence: 0, olapData: null, transactionScope: "live",
     workspaceTargets: Object.fromEntries(access.panels.map(id => [id, []])),
     workspaceDescriptions: {}, dashboardPath: () => "/api/dashboard",
     api: { request: () => new Promise(resolve => requests.push(resolve)) },
-    dashboard: () => "", applyProductFilters() {}, applyWorkspaceFilters() {}, closeWorkspaceForm() {}, loadOlap() {}, loadOlapCubeMeta() {},
+    dashboard: () => "", applyProductFilters() {}, applyWorkspaceFilters() {}, applySalesFilters() {}, applyInventoryFilters() {},
+    setInventoryTab() {}, searchAdminRecords() {}, closeWorkspaceForm() {}, loadOlap() {}, loadOlapCubeMeta() {},
     notify(message) { ctx.notice = message; }
   };
   vm.createContext(ctx);

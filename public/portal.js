@@ -1713,29 +1713,82 @@
     }
   }
   function inventoryVariantRows(variants) {
-    if (!variants.length) return '<tr><td colspan="9" class="empty-table">No active product variants.</td></tr>';
+    if (!variants.length) return '<tr><td colspan="10" class="empty-table">No active product variants.</td></tr>';
+    const canManage = dashboardData?.access.role === "owner";
     return variants.map((item) => {
       const statusClass = item.status === "In Stock" ? "status-done" : "status-new";
       const term = [item.productName,item.sku,item.color,item.size,item.category,item.supplier,item.courier].join(" ");
       return '<tr data-inventory-row data-search-row="' + esc(term) + '" data-category="' + esc(item.category) + '" data-size="' + esc(item.size) + '" data-supplier="' + esc(item.supplier) + '" data-status="' + esc(item.status) + '">' +
         '<td><strong>' + esc(item.productName) + '</strong></td><td>' + esc(item.sku) + '</td><td>' + esc(item.color) + '</td><td>' + esc(item.size) + '</td>' +
         '<td>' + esc(item.category) + '</td><td>' + item.stock + '</td><td>' + esc(item.supplier || "—") + '</td><td>' + esc(item.courier || "—") + '</td>' +
-        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td></tr>';
+        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td><td>' +
+        (canManage ? '<button class="table-action" type="button" data-action="adjust-stock" data-id="' + esc(item.variantId) + '">ADJUST STOCK</button>' : "") +
+        '<button class="table-action" type="button" data-action="view-lots" data-id="' + esc(item.variantId) + '">LOTS ↗</button></td></tr>';
     }).join("");
   }
-  function stockOrderRows(orders, canManage) {
+  function stockOrderRows(orders) {
     if (!orders.length) return '<tr><td colspan="9" class="empty-table">Stock orders will appear here when the Owner records an order.</td></tr>';
     return orders.map((item) => {
-      const statusClass = item.status === "Received" ? "status-done" : item.status === "Delayed" || item.status === "Cancelled" ? "status-new" : "status-processing";
-      const details = (item.items || []).map((line) => esc(line.productName) + " · " + esc(line.sku) + " · " + esc(line.color) + " / " + esc(line.size) + " × " + Number(line.quantity)).join("<br />");
-      const controls = canManage && item.rawStatus === "ordered"
-        ? '<button class="table-action" type="button" data-action="receive-stock-order" data-id="' + esc(item.id) + '">MARK RECEIVED</button><button class="table-action" type="button" data-action="cancel-stock-order" data-id="' + esc(item.id) + '">CANCEL</button>'
-        : "VIEW ONLY";
-      return '<tr><td><strong>' + esc(item.id) + '</strong><details><summary>VIEW ITEMS (' + item.totalItems + ')</summary><small>' + details + '</small></details></td>' +
-        '<td>' + esc(item.supplier) + '</td><td>' + item.totalItems + '</td><td>' + item.totalQuantity + '</td>' +
-        '<td>' + date(item.dateOrdered) + '</td><td>' + date(item.expectedArrival) + '</td><td>' + esc(item.courier) + '</td>' +
-        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td><td>' + controls + '</td></tr>';
+      const statusClass = item.status === "Received" ? "status-done" : ["Delayed","Cancelled"].includes(item.status) ? "status-new" : "status-processing";
+      const names = [...new Set((item.items || []).map(line => line.productName))].join(", ");
+      return '<tr><td><strong>' + esc(item.id) + '</strong><small>' + esc(names) + '</small></td><td>' + esc(item.supplier) + '</td><td>' + item.totalItems + '</td><td>' + item.totalQuantity + '</td>' +
+        '<td>' + date(item.dateOrdered) + '</td><td>' + date(item.expectedArrival) + '</td><td>' + esc(item.courier || "—") + '</td>' +
+        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td>' +
+        '<td><button class="table-action" type="button" data-action="stock-order-details" data-id="' + esc(item.id) + '">DETAILS ↗</button></td></tr>';
     }).join("");
+  }
+  function openStockOrderDetails(id) {
+    const order = (dashboardData.stockOrders || []).find(item => item.id === id);
+    if (!order) return notify("Stock order not found.", "workspace-message");
+    const slot = root.querySelector("#workspace-form-slot");
+    selectWorkspacePanel("inventory", true);
+    setInventoryTab("stock-orders");
+    slot.hidden = false; slot.dataset.panel = "inventory";
+    const items = (order.items || []).map(item => '<div class="stock-detail-line"><strong>' + esc(item.productName) + '</strong><span>' +
+      esc(item.color + " / " + item.size) + ' · ' + Number(item.quantity) + ' units</span><span>Unit cost ' +
+      (item.unitCost == null ? "Not recorded" : money(item.unitCost)) + ' · Line total ' +
+      (item.lineTotal == null ? "Not recorded" : money(item.lineTotal)) + '</span></div>').join("");
+    const history = (order.history || []).map(event => '<li><strong>' + esc(event.event) + '</strong> · ' +
+      dateTime(event.createdAt) + ' · ' + esc(event.actorName || "Unknown") + ' (' + esc(event.actorRole) + ')' +
+      (event.reason ? ' · ' + esc(event.reason) : "") + '</li>').join("");
+    const owner = dashboardData.access.role === "owner";
+    slot.innerHTML = '<section class="workspace-form-card"><div class="workspace-form-heading"><div><div class="eyebrow">STOCK ORDER / DETAILS</div><h2>' +
+      esc(order.id) + '</h2><p>' + esc(order.supplier) + ' · ' + esc(order.courier || "—") + ' · ' + esc(order.status) + '</p></div>' +
+      '<button type="button" class="workspace-form-cancel" data-action="close-form">CLOSE ×</button></div>' +
+      '<div class="stock-detail-meta">Ordered ' + date(order.dateOrdered) + ' · Expected ' + date(order.expectedArrival) +
+      (order.tracking ? ' · Tracking ' + esc(order.tracking) : "") + '</div><h3>Items</h3>' + items +
+      '<p><strong>Order total · ' + (order.totalCost == null ? "Not recorded" : money(order.totalCost)) + '</strong></p>' +
+      '<h3>Status history</h3>' + (history ? '<ul class="stock-history-list">' + history + '</ul>' : '<p>No recorded history.</p>') +
+      '<div class="workspace-form-actions">' +
+      (owner && order.rawStatus === "draft" ? '<button class="workspace-primary" type="button" data-action="place-stock-draft" data-id="' + esc(id) + '">PLACE ORDER</button>' : "") +
+      (owner && order.rawStatus === "ordered" ? '<button class="workspace-primary" type="button" data-action="receive-stock-order" data-id="' + esc(id) + '">RECEIVE ALL</button>' : "") +
+      (owner && ["draft","ordered"].includes(order.rawStatus) ? '<button class="workspace-form-cancel" type="button" data-action="cancel-stock-order" data-id="' + esc(id) + '">CANCEL ORDER</button>' : "") +
+      '</div></section>';
+    slot.scrollIntoView({ block: "nearest" });
+  }
+  async function openLots(variantId) {
+    const data = await api.request("/api/inventory/variants/" + encodeURIComponent(variantId) + "/lots");
+    const v = data.variant;
+    const dialog = document.createElement("dialog");
+    dialog.className = "lots-dialog";
+    const sourceLabels = { purchase_order: "Purchase order", opening: "Opening", adjustment: "Adjustment" };
+    const rows = data.lots.map(lot => '<tr><td data-label="Lot / PO"><strong>' + esc(lot.batchCode) + '</strong>' +
+      (lot.id === data.nextLotId ? ' <span class="status-pill status-done">NEXT OUT</span>' : "") + '</td>' +
+      '<td data-label="Received">' + date(lot.receivedAt) + '</td><td data-label="Source">' + esc(sourceLabels[lot.source] || lot.source) + '</td>' +
+      '<td data-label="Remaining / received">' + Number(lot.remainingQty) + ' / ' + Number(lot.initialQty) + '</td>' +
+      '<td data-label="Unit cost">' + money(lot.unitCost) + '</td></tr>').join("");
+    dialog.innerHTML = '<div class="lots-dialog-heading"><div><div class="eyebrow">INVENTORY / LOTS</div><h2>' + esc(v.productName) +
+      '</h2><p>' + esc(v.sku + " · " + v.color + " / " + v.size) + '</p></div><button type="button" class="workspace-form-cancel" data-close-lots>CLOSE ×</button></div>' +
+      '<p>Sales will use the oldest available lot first. Cancellations return units to the same lot once lot deductions are enabled.</p>' +
+      '<div class="lot-summary"><span>Open lots <strong>' + Number(data.openLots) + '</strong></span><span>Units in lots <strong>' + Number(data.units) +
+      '</strong></span><span>Value <strong>' + money(data.value) + '</strong></span></div>' +
+      (Number(data.units) !== Number(v.stock) ? '<p role="status">Lot units and current stock differ. Sales still use the existing stock count.</p>' : "") +
+      '<div class="lot-table-wrap"><table><thead><tr><th>LOT / PO</th><th>RECEIVED</th><th>SOURCE</th><th>REMAINING / RECEIVED</th><th>UNIT COST</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="5">No lots recorded.</td></tr>') + '</tbody></table></div>';
+    root.append(dialog);
+    dialog.querySelector("[data-close-lots]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
   }
   function stockReceiptRows(receipts) {
     if (!receipts.length) return '<tr><td colspan="9" class="empty-table">Stock receipts will appear here after the first delivery.</td></tr>';
@@ -1781,7 +1834,7 @@
       selectField("inventorySize", "SIZE", filterSizes, "", false) +
       selectField("inventorySupplier", "SUPPLIER", filterSuppliers, "", false) +
       selectField("inventoryStatus", "STATUS", [{ value: "", label: "All statuses" }, ...options.statuses.map((value) => ({ value, label: value }))], "", false) +
-      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>COLOR</th><th>SIZE</th><th>CATEGORY</th><th>STOCK</th><th>SUPPLIER</th><th>INBOUND COURIER</th><th>STATUS</th></tr></thead><tbody>' +
+      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>COLOR</th><th>SIZE</th><th>CATEGORY</th><th>STOCK</th><th>SUPPLIER</th><th>INBOUND COURIER</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>' +
       inventoryVariantRows(variants) + '</tbody></table></div><div class="panel-footnote">LOW STOCK THRESHOLD · ' + Number(options.threshold) + ' UNITS · STATUS IS CALCULATED FROM STORE SETTINGS</div></section>' +
       '<section data-inventory-section="stock-orders" id="stock-orders" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INBOUND / PURCHASE ORDERS</div><h3>STOCK ORDERS</h3></div>' +
       (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-stock-order">NEW STOCK ORDER ↗</button>' : "") +
@@ -1843,60 +1896,76 @@
         (from && day < from) || (to && day > to) || (receiptTerm && !row.dataset.searchRow.toLowerCase().includes(receiptTerm)));
     });
   }
+  function stockOrderSizeGrid(productId) {
+    const variants = (dashboardData.inventoryVariants || []).filter(item => item.productId === productId);
+    if (!variants.length) return '<p>Choose a product to enter quantities by size and color.</p>';
+    return '<div class="stock-size-grid">' + variants.map(item =>
+      '<label class="workspace-form-field" data-stock-size data-variant-id="' + esc(item.variantId) + '"><span>' +
+      esc(item.color + " / " + item.size) + '</span><input type="number" name="sizeQuantity" min="0" step="1" placeholder="0" /></label>'
+    ).join("") + '</div>';
+  }
   function stockOrderItemRow() {
-    const variants = dashboardData?.inventoryVariants || [];
-    const choices = variants.map((item) => ({
-      value: item.variantId,
-      label: item.productName + " · " + item.color + " / " + item.size + " · " + item.sku + " · " + item.stock + " on hand",
-    }));
-    const maximum = dashboardData.inventoryOptions.maxQuantity;
-    return '<div class="product-variant-row stock-order-item-row" data-stock-order-item>' +
-      selectField("variantId", "PRODUCT / VARIANT", choices) +
-      formField("quantity", "QUANTITY", { type: "number", min: dashboardData.inventoryOptions.minQuantity, max: maximum, step: 1, value: String(dashboardData.inventoryOptions.minQuantity) }) +
-      '<button type="button" class="workspace-form-cancel" data-remove-stock-order-item>REMOVE</button></div>';
+    const products = [...new Map((dashboardData.inventoryVariants || []).map(item => [item.productId, item.productName])).entries()];
+    const choices = [{ value: "", label: "Choose product" }, ...products.map(([value,label]) => ({ value, label }))];
+    return '<div class="stock-order-line" data-stock-order-item>' +
+      selectField("productId", "PRODUCT", choices) +
+      formField("unitCost", "UNIT COST (₱)", { type: "number", min: "0.01", step: "0.01" }) +
+      '<div class="workspace-form-field-wide" data-stock-size-grid>' + stockOrderSizeGrid("") + '</div>' +
+      '<button type="button" class="workspace-form-cancel" data-remove-stock-order-item>REMOVE LINE</button></div>';
   }
   function openStockForm(productId = "") {
-    const variants = dashboardData?.inventoryVariants || [];
-    const choices = variants.map((item) => ({
-      value: item.variantId,
-      productId: item.productId,
-      label: item.productName + " · " + item.color + " / " + item.size + " · " + item.sku + " · " + item.stock + " on hand",
-    }));
-    const selected = choices.find((item) => item.productId === productId)?.value || choices[0]?.value || "";
-    const options = dashboardData.inventoryOptions;
-    const supplierChoices = [{ value: "", label: "No supplier selected" }, ...(dashboardData.suppliers || []).filter((item) => item.active).map((item) => ({ value: item.id, label: item.name }))];
-    const courierChoices = [{ value: "", label: "Not recorded" }, ...(options.couriers || []).map((item) => ({ value: item.name, label: item.name }))];
-    const fields = choices.length
-      ? selectField("variantId", "PRODUCT / VARIANT", choices, selected) +
-        formField("quantity", "QUANTITY TO RECEIVE", { type: "number", min: options.minQuantity, max: options.maxQuantity, step: 1, value: String(options.minQuantity) }) +
-        selectField("supplierId", "SUPPLIER", supplierChoices, "", false) +
-        selectField("courier", "INBOUND COURIER", courierChoices, "", false) +
-        formField("tracking", "TRACKING NUMBER", { required: false, maxlength: 100 }) +
-        formField("reference", "REFERENCE / PO (OPTIONAL)", { required: false, maxlength: 64, placeholder: "Manual receipt" })
-      : '<p class="workspace-form-empty">Add an active product with variants on the Product page first.</p>';
-    const host = "inventory";
-    openWorkspaceForm(host, "stock", "RECEIVE STOCK", "Select the exact size and color receiving stock. Existing movement records are retained.", fields, "SAVE RECEIPT");
+    const variants = dashboardData.inventoryVariants || [];
+    const choices = [{ value: "", label: "Choose variant" }, ...variants.map(item => ({
+      value: item.variantId, label: item.productName + " · " + item.color + " / " + item.size + " · " + item.sku
+    }))];
+    const selected = choices.find(item => variants.some(v => v.productId === productId && v.variantId === item.value))?.value || "";
+    const supplierChoices = [{ value: "", label: "Choose supplier" }, ...(dashboardData.suppliers || []).filter(item => item.active).map(item => ({ value: item.id, label: item.name }))];
+    const courierChoices = [{ value: "", label: "Choose courier" }, ...(dashboardData.inventoryOptions.couriers || []).map(item => ({ value: item.name, label: item.name }))];
+    const fields = selectField("variantId", "PRODUCT / VARIANT", choices, selected) +
+      formField("quantity", "QUANTITY TO RECEIVE", { type: "number", min: 1, step: 1 }) +
+      formField("unitCost", "UNIT COST (₱)", { type: "number", min: "0.01", step: "0.01" }) +
+      selectField("supplierId", "SUPPLIER", supplierChoices) + selectField("courier", "INBOUND COURIER", courierChoices) +
+      formField("tracking", "TRACKING NUMBER", { required: false, maxlength: 100 }) +
+      formField("reference", "REFERENCE (OPTIONAL)", { required: false, maxlength: 64 });
+    openWorkspaceForm("inventory", "stock", "RECEIVE STOCK", "Record a delivery and its unit cost.", fields, "SAVE RECEIPT");
     setInventoryTab("stock-received");
-    if (!choices.length) root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
+    if (!variants.length) root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
+  }
+  function openAdjustStockForm(variantId) {
+    const variant = (dashboardData.inventoryVariants || []).find(item => item.variantId === variantId);
+    if (!variant) return notify("Product variant not found.", "workspace-message");
+    const fields = formField("delta", "STOCK CHANGE (+ / −)", { type: "number", step: 1 }) +
+      formField("unitCost", "UNIT COST FOR ADDED STOCK (₱)", { type: "number", min: 0, step: "0.01", value: String(variant.costPrice ?? 0) }) +
+      textareaField("reason", "REASON", "", "Reason for the correction", true, 1000);
+    openWorkspaceForm("inventory", "stock-adjust", "ADJUST STOCK", variant.productName + " · " + variant.color + " / " + variant.size, fields, "SAVE ADJUSTMENT");
+    root.querySelector('[data-workspace-form="stock-adjust"]').dataset.recordId = variantId;
+    setInventoryTab("inventory-list");
   }
   function openStockOrderForm() {
     const options = dashboardData.inventoryOptions;
-    const suppliers = (dashboardData.suppliers || []).filter((item) => item.active);
-    const supplierChoices = [{ value: "", label: "Select supplier" }, ...suppliers.map((item) => ({ value: item.id, label: item.name }))];
-    const couriers = options.couriers || [];
-    const courierChoices = [{ value: "", label: "Select courier" }, ...couriers.map((item) => ({ value: item.name, label: item.name }))];
-    const fields = selectField("supplierId", "SUPPLIER", supplierChoices) +
-      selectField("courier", "USUAL INBOUND COURIER", courierChoices) +
+    const suppliers = (dashboardData.suppliers || []).filter(item => item.active);
+    const supplierChoices = [{ value: "", label: "Choose supplier" }, ...suppliers.map(item => ({ value: item.id, label: item.name }))];
+    const courierChoices = [{ value: "", label: "Choose courier" }, ...(options.couriers || []).map(item => ({ value: item.name, label: item.name }))];
+    const fields = selectField("supplierId", "SUPPLIER", supplierChoices) + selectField("courier", "INBOUND COURIER", courierChoices) +
       formField("dateOrdered", "DATE ORDERED", { type: "date", value: options.today }) +
       formField("expectedArrival", "EXPECTED ARRIVAL", { type: "date" }) +
+      selectField("status", "STATUS", options.createStatuses) +
+      formField("tracking", "TRACKING NUMBER (OPTIONAL)", { required: false, maxlength: 100 }) +
       textareaField("notes", "NOTES", "", "Order details", false, 1000) +
-      '<div class="product-variants-editor"><div class="panel-heading"><div><div class="eyebrow">ORDER ITEMS</div><h3>PRODUCT VARIANTS</h3></div></div><p>Add each variant and quantity expected in this delivery.</p><div data-stock-order-items>' +
-      stockOrderItemRow() + '</div><button class="table-action" type="button" data-add-stock-order-item>ADD ANOTHER PRODUCT ↗</button></div>';
-    openWorkspaceForm("inventory", "stock-order", "NEW STOCK ORDER", "Record the supplier, inbound courier, expected delivery and requested product variants.", fields, "SAVE STOCK ORDER");
+      '<div class="product-variants-editor"><div class="panel-heading"><div><div class="eyebrow">ORDER ITEMS</div><h3>PRODUCTS</h3></div></div>' +
+      '<p>Enter the unit cost and quantities for the sizes and colors in each product line.</p><div data-stock-order-items>' +
+      stockOrderItemRow() + '</div><button class="table-action" type="button" data-add-stock-order-item>ADD PRODUCT ↗</button></div>';
+    openWorkspaceForm("inventory", "stock-order", "NEW STOCK ORDER", "Record the supplier and expected delivery.", fields, "SAVE STOCK ORDER");
     setInventoryTab("stock-orders");
-    if (!suppliers.length || !couriers.length || !(dashboardData.inventoryVariants || []).length) {
+    if (!suppliers.length || !options.couriers.length || !(dashboardData.inventoryVariants || []).length) {
       root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
     }
+  }
+  function openCancelStockOrder(id) {
+    const fields = textareaField("reason", "CANCELLATION REASON", "", "Why is this order being cancelled?", true, 1000);
+    openWorkspaceForm("inventory", "stock-order-cancel", "CANCEL STOCK ORDER", "Enter a reason to record in the status history.", fields, "CANCEL ORDER");
+    root.querySelector('[data-workspace-form="stock-order-cancel"]').dataset.recordId = id;
+    setInventoryTab("stock-orders");
   }
   function openSupplierForm(supplierId = "") {
     const supplier = supplierId ? (dashboardData.suppliers || []).find((row) => row.id === supplierId) : null;
@@ -2595,7 +2664,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         const variant = (dashboardData.inventoryVariants || []).find(item => item.variantId === values.variantId);
         if (!variant) throw new Error("Choose an active product variant.");
         await api.request("/api/products/" + encodeURIComponent(variant.productId) + "/stock", { method: "POST", body: JSON.stringify({
-          variantId: values.variantId, quantity: Number(values.quantity), reference: values.reference,
+          variantId: values.variantId, quantity: Number(values.quantity), unitCost: Number(values.unitCost), reference: values.reference,
           supplierId: values.supplierId, courier: values.courier, tracking: values.tracking
         }) });
         await refreshDashboard("Stock received and recorded.", root.querySelector("#workspace-form-slot")?.dataset.panel || "inventory"); return;
@@ -2617,17 +2686,34 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         await refreshDashboard("Supplier updated.", "inventory"); setInventoryTab("suppliers"); return;
       }
       if (form.dataset.workspaceForm === "stock-order") {
-        const items = [...form.querySelectorAll("[data-stock-order-item]")].map((row) => {
-          const variantId = row.querySelector('[name="variantId"]').value;
-          const variant = (dashboardData.inventoryVariants || []).find((item) => item.variantId === variantId);
-          if (!variant) throw new Error("Choose an active product variant for every stock order line.");
-          return { productId: variant.productId, variantId, quantity: Number(row.querySelector('[name="quantity"]').value) };
-        });
+        const items = [];
+        for (const row of form.querySelectorAll("[data-stock-order-item]")) {
+          const productId = row.querySelector('[name="productId"]').value;
+          const unitCost = Number(row.querySelector('[name="unitCost"]').value);
+          if (!productId || !Number.isFinite(unitCost) || unitCost <= 0) throw new Error("Choose a product and enter a positive unit cost for every line.");
+          const lineItems = [...row.querySelectorAll("[data-stock-size]")].map(size => ({
+            productId, variantId: size.dataset.variantId, unitCost, quantity: Number(size.querySelector("input").value)
+          })).filter(item => item.quantity > 0);
+          if (!lineItems.length) throw new Error("Enter a quantity for at least one size on each product line.");
+          items.push(...lineItems);
+        }
         await api.request("/api/stock-orders", { method: "POST", body: JSON.stringify({
           supplierId: values.supplierId, courier: values.courier, dateOrdered: values.dateOrdered,
-          expectedArrival: values.expectedArrival, notes: values.notes, items
+          expectedArrival: values.expectedArrival, status: values.status, tracking: values.tracking, notes: values.notes, items
         }) });
-        await refreshDashboard("Stock order saved.", "inventory"); return;
+        await refreshDashboard("Stock order saved.", "inventory"); setInventoryTab("stock-orders"); return;
+      }
+      if (form.dataset.workspaceForm === "stock-adjust") {
+        await api.request("/api/inventory/variants/" + encodeURIComponent(form.dataset.recordId) + "/adjust", {
+          method: "POST", body: JSON.stringify({ delta: Number(values.delta), unitCost: Number(values.unitCost), reason: values.reason })
+        });
+        await refreshDashboard("Stock adjusted.", "inventory"); setInventoryTab("inventory-list"); return;
+      }
+      if (form.dataset.workspaceForm === "stock-order-cancel") {
+        await api.request("/api/stock-orders/" + encodeURIComponent(form.dataset.recordId), {
+          method: "PATCH", body: JSON.stringify({ status: "cancelled", reason: values.reason })
+        });
+        await refreshDashboard("Stock order cancelled.", "inventory"); setInventoryTab("stock-orders"); return;
       }
       if (form.dataset.workspaceForm === "product-create" || form.dataset.workspaceForm === "product-edit") {
         const variants = [...form.querySelectorAll("[data-product-variant]")].map(row => ({
@@ -2857,17 +2943,22 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       if (action === "print-report") { printOwnerReport(); return; }
       if (action === "restock-pick" || action === "restock" || action === "add-inventory-receipt") { openStockForm(button.dataset.id || ""); return; }
       if (action === "add-stock-order") { openStockOrderForm(); return; }
+      if (action === "stock-order-details") { openStockOrderDetails(button.dataset.id); return; }
+      if (action === "view-lots") { await openLots(button.dataset.id); return; }
+      if (action === "adjust-stock") { openAdjustStockForm(button.dataset.id); return; }
+      if (action === "place-stock-draft") {
+        await api.request("/api/stock-orders", { method: "POST", body: JSON.stringify({ draftId: button.dataset.id }) });
+        await refreshDashboard("Stock order placed.", "inventory"); setInventoryTab("stock-orders"); return;
+      }
       if (action === "add-supplier") { openSupplierForm(); return; }
       if (action === "edit-supplier") { openSupplierForm(button.dataset.id); return; }
       if (action === "receive-stock-order") {
         if (!window.confirm("Mark this supplier order as received and add its quantities to inventory?")) return;
         await api.request("/api/stock-orders/" + encodeURIComponent(button.dataset.id), { method: "PATCH", body: JSON.stringify({ status: "received" }) });
-        await refreshDashboard("Stock order received and inventory updated.", "inventory"); return;
+        await refreshDashboard("Stock order received and inventory updated.", "inventory"); setInventoryTab("stock-orders"); return;
       }
       if (action === "cancel-stock-order") {
-        if (!window.confirm("Cancel this stock order? Its quantities will not be added to inventory.")) return;
-        await api.request("/api/stock-orders/" + encodeURIComponent(button.dataset.id), { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) });
-        await refreshDashboard("Stock order cancelled.", "inventory"); return;
+        openCancelStockOrder(button.dataset.id); return;
       }
       if (action === "edit-product") { openProductForm(button.dataset.id); return; }
       if (action === "archive-product") {
@@ -2951,6 +3042,16 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
   });
 
   root.addEventListener("change", async (event) => {
+    const productChoice = event.target.closest('[data-stock-order-item] [name="productId"]');
+    if (productChoice) {
+      productChoice.closest("[data-stock-order-item]").querySelector("[data-stock-size-grid]").innerHTML = stockOrderSizeGrid(productChoice.value);
+    }
+    const supplierChoice = event.target.closest('[data-workspace-form="stock-order"] [name="supplierId"],[data-workspace-form="stock"] [name="supplierId"]');
+    if (supplierChoice) {
+      const supplier = (dashboardData.suppliers || []).find(item => item.id === supplierChoice.value);
+      const courier = supplierChoice.form?.elements.namedItem("courier");
+      if (courier) courier.value = supplier?.inboundCourier || "";
+    }
     if (event.target.closest("#product-catalog")) applyProductFilters();
     if (event.target.closest("#inventory")) applyInventoryFilters();
     if (event.target.closest("#customers")) applyWorkspaceFilters();

@@ -7,6 +7,7 @@ const {
 } = require("./security");
 const paymongo = require("./paymongo");
 const productData = require("../db/products");
+const fifo = require("../db/fifo");
 const customerDirectoryData = require("../db/customer-directory");
 const walkInSalesData = require("../db/walk-in-sales");
 const salesHistoryData = require("../db/sales-history");
@@ -747,11 +748,7 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
   const [dailyRevenue] = dailyRevenueResult;
   const transactionHistory = salesHistoryData.combineRecords(orders, walkInSalesWorkspace.walkInSales);
   const historyFilters = salesHistoryData.buildFilters(transactionHistory);
-  const dashboardAlerts = (inventory.inventoryVariants || []).filter(item => item.status === "Low Stock" || item.status === "Out of Stock").map(item => ({
-    productId: item.productId, productName: item.productName, variantId: item.variantId, sku: item.sku,
-    color: item.color, size: item.size, remaining: Number(item.stock), status: item.status,
-    alertKey: [item.variantId,item.status,item.stock].join(":")
-  }));
+  const dashboardAlerts = await fifo.notifications(pool, user.id);
   let staffDashboard = null;
   if (privateAccess) {
     const today = ownerDashboard.todayMetrics;
@@ -1394,7 +1391,7 @@ async function dispatchApi(request, response, url, pool) {
       for (const line of [...lines].sort((a,b) => a.id.localeCompare(b.id))) {
         let product = lockedProducts.get(line.id);
         if (!product) {
-          const [items] = await connection.execute("SELECT id,seller_id,sku,name,price,sizes,colors,stock FROM products WHERE id=? AND active=1 FOR UPDATE", [line.id]);
+          const [items] = await connection.execute("SELECT id,seller_id,sku,name,price,sizes,colors,stock FROM products WHERE id=? AND organization_id=? AND active=1 FOR UPDATE", [line.id, JACOH_ORGANIZATION_ID]);
           product = items[0];
           if (product) lockedProducts.set(line.id, product);
         }
@@ -1402,7 +1399,7 @@ async function dispatchApi(request, response, url, pool) {
         if (!parsed(product.sizes).includes(line.size) || !parsed(product.colors).some((item) => item.name === line.color)) throw Object.assign(new Error(product.name + " has an invalid size or color."), { statusCode: 400 });
         if (Number(product.stock) < totalsByProduct.get(line.id)) throw Object.assign(new Error(product.name + " has insufficient stock."), { statusCode: 409 });
         subtotal += Number(product.price) * line.quantity;
-        const variant = await productData.adjustVariantStock(connection, line.id, line, -line.quantity);
+        const variant = await productData.resolveSaleVariant(connection, line.id, line, -line.quantity);
         checked.push({ ...line, variant, product, price: Number(product.price) });
       }
       if (new Set(checked.map((line) => Number(line.product.seller_id))).size > 1) {
@@ -1426,8 +1423,8 @@ async function dispatchApi(request, response, url, pool) {
       );
       await connection.execute("INSERT INTO order_receipt_details (order_id,customer_name,customer_email,customer_phone,delivery_address,delivery_city,delivery_postal_code) VALUES (?,?,?,?,?,?,?)", [orderId, name, address, phone, street, city, postal]);
       for (const line of checked) {
-        await connection.execute("INSERT INTO order_items (order_id,product_id,seller_id,sku,item_name,unit_price,quantity,selected_size,selected_color,variant_id) VALUES (?,?,?,?,?,?,?,?,?,?)", [orderId, line.id, line.product.seller_id, line.variant.sku, line.product.name, line.price, line.quantity, line.size, line.color, line.variant.id]);
-        await connection.execute("INSERT INTO stock_movements (product_id,seller_id,variant_id,movement_type,quantity_delta,reference_id) VALUES (?,?,?,'sale',?,?)", [line.id, line.product.seller_id, line.variant.id, -line.quantity, orderId]);
+        const [savedItem] = await connection.execute("INSERT INTO order_items (order_id,product_id,seller_id,sku,item_name,unit_price,quantity,selected_size,selected_color,variant_id) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id", [orderId, line.id, line.product.seller_id, line.variant.sku, line.product.name, line.price, line.quantity, line.size, line.color, line.variant.id]);
+        await fifo.deductSale(connection, "online", savedItem.insertId, signedIn.id);
       }
       await connection.commit();
       const checkout = onlinePayment
@@ -1568,15 +1565,15 @@ async function dispatchApi(request, response, url, pool) {
         const order = found[0];
         if (!order) { await connection.rollback(); return fail(response, 404, "Order not found.", "order_not_found"); }
         if (!CUSTOMER_CANCELLABLE.includes(order.status)) { await connection.rollback(); return fail(response, 409, "This order can no longer be cancelled.", "not_cancellable"); }
-        await connection.execute("UPDATE orders SET status='cancelled' WHERE id=?", [order.id]);
         const penalty = order.status === "out_for_delivery" && order.paymentMethod === "cash_on_delivery";
         let suspension = { applied: false };
         if (penalty) {
           suspension = await applyAutoSuspension(connection, order.id, customer.id);
         } else if (order.status !== "out_for_delivery") {
           // Parcel never left the store: return the stock.
-          await productData.returnOrderStock(connection, order.id);
+          await productData.returnOrderStock(connection, order.id, customer.id);
         }
+        await connection.execute("UPDATE orders SET status='cancelled' WHERE id=?", [order.id]);
         await activity(connection, customer.id, "order.cancelled_by_customer", `${order.id} (was ${order.status})`);
         await connection.commit();
         return json(response, 200, { ok: true, orderId: order.id, penalty, suspended: Boolean(suspension.applied), suspensionUntil: suspension.until || null, months: AUTO_SUSPENSION_MONTHS });
@@ -1848,6 +1845,7 @@ async function dispatchApi(request, response, url, pool) {
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
+      if (next === "cancelled") await productData.returnOrderStock(connection, orderStatus[1], user.id);
       const updates = [];
       const params = [];
       if (next) { updates.push("status=?"); params.push(next); }
@@ -1859,7 +1857,6 @@ async function dispatchApi(request, response, url, pool) {
         [...params, orderStatus[1], current]
       );
       if (!updated.affectedRows) { await connection.rollback(); return fail(response, 409, "Order changed. Refresh and try again.", "invalid_transition"); }
-      if (next === "cancelled") await productData.returnOrderStock(connection, orderStatus[1]);
       const detail = next
         ? `${orderStatus[1]} → ${next}`
         : `${orderStatus[1]} · delivery details updated${courierName ? " · " + courierName : ""}${trackingNumber ? " · " + trackingNumber : ""}`;
@@ -1916,10 +1913,20 @@ async function dispatchApi(request, response, url, pool) {
   const stockOrderRoute = route.match(/^\/api\/stock-orders\/([a-z0-9-]+)$/i);
   if (method === "PATCH" && stockOrderRoute) {
     const body = await readJson(request);
-    const result = String(body.status || "").toLowerCase() === "received"
-      ? await inventoryDataLayer().receiveStockOrder(pool, user, stockOrderRoute[1])
-      : await inventoryDataLayer().changeStockOrderStatus(pool, user, stockOrderRoute[1], String(body.status || "").toLowerCase());
+    const status = String(body.status || "").toLowerCase();
+    if (!["received", "cancelled"].includes(status)) return fail(response, 400, "Choose a valid order status.", "invalid_status");
+    const result = status === "received"
+      ? await inventoryDataLayer().receiveStockOrder(pool, user, stockOrderRoute[1], body.tracking)
+      : await inventoryDataLayer().cancelStockOrder(pool, user, stockOrderRoute[1], body.reason);
     return json(response, 200, result);
+  }
+  const lotsRoute = route.match(/^\/api\/inventory\/variants\/([a-z0-9-]+)\/lots$/i);
+  if (method === "GET" && lotsRoute) {
+    return json(response, 200, await inventoryDataLayer().loadLots(pool, lotsRoute[1]));
+  }
+  const adjustmentRoute = route.match(/^\/api\/inventory\/variants\/([a-z0-9-]+)\/adjust$/i);
+  if (method === "POST" && adjustmentRoute) {
+    return json(response, 200, await inventoryDataLayer().adjustStock(pool, user, adjustmentRoute[1], await readJson(request)));
   }
   const stockRoute = route.match(/^\/api\/products\/([a-z0-9-]+)\/stock$/i);
   if (method === "POST" && stockRoute) {

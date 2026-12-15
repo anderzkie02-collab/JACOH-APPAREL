@@ -2,7 +2,9 @@ const { writeActivity } = require("./activity");
 const crypto = require("node:crypto");
 const { readStoreSettings } = require("./store-settings");
 const { roleOf } = require("./admin-access");
-const { adjustVariantStock } = require("./products");
+const { resolveSaleVariant } = require("./products");
+const { deductSale } = require("./fifo");
+const { JACOH_ORGANIZATION_ID } = require("../src/organization");
 
 const MIN_QUANTITY = 1;
 const MAX_QUANTITY = 100000;
@@ -134,8 +136,8 @@ async function createWalkInSale(pool, user, input) {
     const variants = [];
     for (const [variantId, quantity] of itemMap) {
       const [rows] = await connection.execute(
-        "SELECT id,product_id productId FROM product_variants WHERE id=?",
-        [variantId]
+        "SELECT id,product_id productId FROM product_variants WHERE id=? AND organization_id=?",
+        [variantId, JACOH_ORGANIZATION_ID]
       );
       if (!rows[0]) fail("A selected product variant is unavailable.", 409);
       variants.push({ variantId, productId: rows[0].productId, quantity });
@@ -145,13 +147,13 @@ async function createWalkInSale(pool, user, input) {
     const items = [];
     let subtotal = 0;
     for (const line of variants) {
-      await adjustVariantStock(connection, line.productId, { variantId: line.variantId }, -line.quantity);
+      await resolveSaleVariant(connection, line.productId, { variantId: line.variantId }, -line.quantity);
       const [rows] = await connection.execute(
         "SELECT p.seller_id sellerId,p.name itemName,p.price unitPrice,p.cost_price costPrice," +
         "v.sku,v.color selectedColor,v.size selectedSize " +
-        "FROM products p JOIN product_variants v ON v.product_id=p.id " +
-        "WHERE p.id=? AND v.id=?",
-        [line.productId, line.variantId]
+        "FROM products p JOIN product_variants v ON v.product_id=p.id AND v.organization_id=p.organization_id " +
+        "WHERE p.id=? AND v.id=? AND p.organization_id=?",
+        [line.productId, line.variantId, JACOH_ORGANIZATION_ID]
       );
       const product = rows[0];
       if (!product) fail("A selected product variant is unavailable.", 409);
@@ -175,16 +177,12 @@ async function createWalkInSale(pool, user, input) {
       [saleId, customerId, customerName, user.id, recordedByName, subtotal, discount, total, paymentMethod, notes]
     );
     for (const item of items) {
-      await connection.execute(
+      const [savedItem] = await connection.execute(
         "INSERT INTO walk_in_sale_items (sale_id,product_id,variant_id,sku,item_name,selected_size,selected_color,unit_price,cost_price,quantity,line_total) " +
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
         [saleId, item.productId, item.variantId, item.sku, item.itemName, item.selectedSize, item.selectedColor, item.unitPrice, item.costPrice, item.quantity, item.lineTotal]
       );
-      await connection.execute(
-        "INSERT INTO stock_movements (product_id,seller_id,actor_user_id,variant_id,movement_type,quantity_delta,reference_id) " +
-        "VALUES (?,?,?,?,'sale',?,?)",
-        [item.productId, item.sellerId, user.id, item.variantId, -item.quantity, saleId]
-      );
+      await deductSale(connection, "walk_in", savedItem.insertId, user.id);
     }
     await writeActivity(connection, user.id, "walk_in_sale.saved", `${saleId} · ₱${Number(total).toLocaleString("en-PH")}`);
     await connection.commit();

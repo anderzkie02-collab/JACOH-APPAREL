@@ -780,3 +780,26 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
 .missing-supplier-list summary { cursor: pointer; color: #575a42; }
 .missing-supplier-list ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 20px; margin: 8px 0 0; padding-left: 19px; font-weight: 500; letter-spacing: 0; }
 @media (max-width: 760px) { .missing-supplier-list ul { grid-template-columns: 1fr; } }
+.stock-order-line { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; padding: 14px 0; border-bottom: 1px solid #dcdad1; min-width: 0; }
+.stock-order-line > :last-child { justify-self: start; }
+.stock-size-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 10px; }
+.stock-size-grid .workspace-form-field, .stock-order-line > *, .product-variants-editor { min-width: 0; }
+.workspace-form-grid > .product-variants-editor { grid-column: 1 / -1; }
+.stock-detail-line { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 0; border-bottom: 1px solid #dcdad1; overflow-wrap: anywhere; }
+.stock-history-list { padding-left: 20px; overflow-wrap: anywhere; }
+.lots-dialog { box-sizing: border-box; width: min(760px, calc(100% - 24px)); max-width: calc(100% - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; overflow-x: hidden; padding: clamp(14px, 3vw, 24px); color: #171914; background: #f2f1eb; border: 1px solid #d3d2ca; }
+.lots-dialog::backdrop { background: rgb(0 0 0 / .48); }
+.lots-dialog-heading, .lot-summary { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: start; }
+.lot-summary { padding: 12px 0; border-block: 1px solid #d3d2ca; }
+.lot-summary span { display: grid; gap: 4px; }
+.lot-table-wrap { width: 100%; min-width: 0; margin-top: 12px; }
+.lot-table-wrap table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.lot-table-wrap :is(th,td) { text-align: left; padding: 8px 5px; border-bottom: 1px solid #d3d2ca; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .stock-order-line { grid-template-columns: minmax(0, 1fr); }
+  .lot-table-wrap :is(table,tbody) { display: block; width: 100%; }
+  .lot-table-wrap thead { display: none; }
+  .lot-table-wrap tbody tr { display: grid; gap: 5px; padding: 10px 0; border-bottom: 1px solid #d3d2ca; }
+  .lot-table-wrap td { display: block; border: 0; padding: 2px 0; }
+  .lot-table-wrap td[data-label]::before { content: attr(data-label) " · "; font-weight: 700; }
+}
