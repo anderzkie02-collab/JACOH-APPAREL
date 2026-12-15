@@ -1,0 +1,3 @@
+const JACOH_ORGANIZATION_ID = "ee005c04-c44b-4db4-9964-eb3c41bd1534";
+
+module.exports = { JACOH_ORGANIZATION_ID };

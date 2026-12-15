@@ -27,15 +27,15 @@
   let activityRequestSequence = 0;
   let ownerReportData = null;
   let reportRequestSequence = 0;
-  let reportFilters = { period: "month", value: "", breakdown: "date", yearOptions: [], currentMonth: "", currentYear: "" };
+  let reportFilters = { period: "all", value: "", breakdown: "date", yearOptions: [], currentMonth: "", currentYear: "", from: "", to: "" };
   let pendingWalkInSaleDraft = null;
   let olapCubeMeta = null;
   let olapCubeData = null;
   let olapCubeSequence = 0;
   let olapCubeState = {
-    scope: "all", from: "", to: "", rows: "time", columns: "paymentMethod", measure: "orderValue",
+    from: "", to: "", rows: "time", columns: "channel", measure: "orderValue",
     slice: null, dice: {}, breakdown: "product", timeLevel: "year", rowLevel: "year",
-    columnLevel: "paymentMethod", breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
+    columnLevel: "channel", breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
   };
   let transactionScope = null;
   let activeInventoryTab = "inventory-list";
@@ -185,6 +185,130 @@
     const items = options.map((item) => `<option value="${esc(item.value)}" ${String(item.value) === String(selected) ? "selected" : ""}>${esc(item.label)}</option>`).join("");
     return `<label class="workspace-form-field"><span>${esc(label)}</span><select name="${esc(name)}" ${required ? "required" : ""}>${items}</select></label>`;
   }
+  const supplierAddressCache = { indexPromise: null, areas: new Map() };
+  function loadSupplierLocations() {
+    if (!supplierAddressCache.indexPromise) supplierAddressCache.indexPromise = fetch("/locations/index.json", { cache: "force-cache" }).then((response) => {
+      if (!response.ok) throw new Error("Address list is unavailable.");
+      return response.json();
+    });
+    return supplierAddressCache.indexPromise;
+  }
+  function supplierProvinceOptions(index) {
+    const options = [];
+    for (const region of index.regions) {
+      for (const province of region.provinces) options.push(province);
+      if (region.name === "National Capital Region (NCR)") options.push({ code: region.code, name: "Metro Manila", metro: true });
+      else options.push(...region.independent);
+    }
+    return options;
+  }
+  async function loadSupplierArea(code) {
+    if (!supplierAddressCache.areas.has(code)) {
+      supplierAddressCache.areas.set(code, fetch("/locations/areas/" + encodeURIComponent(code) + ".json", { cache: "force-cache" }).then((response) => {
+        if (!response.ok) throw new Error("Address area is unavailable.");
+        return response.json();
+      }));
+    }
+    return supplierAddressCache.areas.get(code);
+  }
+  function supplierAddressField(name, label, listId, value = "", disabled = false) {
+    return `<label class="workspace-form-field"><span>${esc(label)}</span><input type="text" name="${name}" data-supplier-location="${name}" list="${listId}" value="${esc(value)}" autocomplete="off" required ${disabled ? "disabled" : ""} /><datalist id="${listId}"></datalist></label>`;
+  }
+  function setSupplierDatalist(list, rows, valueOf, labelOf) {
+    list.innerHTML = rows.map((row) => `<option value="${esc(labelOf(row))}" data-code="${esc(valueOf(row))}"></option>`).join("");
+  }
+  async function initializeSupplierAddress(form, supplier) {
+    const province = form.elements.province, city = form.elements.city, barangay = form.elements.barangay;
+    const provinceCode = form.elements.provinceCode, cityCode = form.elements.cityCode, barangayCode = form.elements.barangayCode;
+    const provinceList = form.querySelector("#supplier-provinces"), cityList = form.querySelector("#supplier-cities"), barangayList = form.querySelector("#supplier-barangays");
+    const status = form.querySelector("[data-supplier-address-status]");
+    let currentBarangays = [];
+    let provinceRequest = 0, cityRequest = 0;
+    let index, options;
+    const enableManualAddress = () => {
+      form.dataset.addressFallback = "true";
+      provinceCode.value = ""; cityCode.value = ""; barangayCode.value = "";
+      [province, city, barangay].forEach((field) => { field.disabled = false; });
+      provinceList.replaceChildren(); cityList.replaceChildren(); barangayList.replaceChildren();
+      status.textContent = "The PSA address list could not be loaded. Enter the province, city or municipality, and barangay manually.";
+    };
+    try {
+      index = await loadSupplierLocations();
+      options = supplierProvinceOptions(index);
+      setSupplierDatalist(provinceList, options, (row) => row.code, (row) => row.name);
+      if (supplier?.province || supplier?.provinceCode) {
+        const selectedProvince = options.find((row) => (supplier.provinceCode && row.code === supplier.provinceCode) || (!supplier.provinceCode && row.name === supplier.province));
+        if (selectedProvince) {
+          province.value = selectedProvince.name;
+          provinceCode.value = selectedProvince.code;
+          const region = index.regions.find((row) => row.code === selectedProvince.code && row.name === "National Capital Region (NCR)");
+          const area = region ? { cities: region.independent } : await loadSupplierArea(selectedProvince.code);
+          const cities = area.cities || [];
+          setSupplierDatalist(cityList, cities, (row) => row.code, (row) => row.name);
+          city.disabled = false;
+          const selectedCity = cities.find((row) => (supplier.cityCode && row.code === supplier.cityCode) || (!supplier.cityCode && row.name === supplier.city));
+          if (selectedCity) {
+            city.value = selectedCity.name;
+            cityCode.value = selectedCity.code;
+            const cityArea = region ? await loadSupplierArea(selectedCity.code) : area;
+            const cityRecord = cityArea.cities.find((row) => row.code === selectedCity.code);
+            const barangays = cityRecord?.barangays || [];
+            currentBarangays = barangays;
+            setSupplierDatalist(barangayList, barangays, (row) => row[0], (row) => row[1]);
+            barangay.disabled = false;
+            const selectedBarangay = barangays.find((row) => (supplier.barangayCode && row[0] === supplier.barangayCode) || (!supplier.barangayCode && row[1] === supplier.barangay));
+            if (selectedBarangay) { barangay.value = selectedBarangay[1]; barangayCode.value = selectedBarangay[0]; }
+          }
+        }
+      }
+      status.textContent = "Locations: Philippine Statistics Authority PSGC, June 2026.";
+    } catch {
+      enableManualAddress();
+      return;
+    }
+    province.addEventListener("input", async () => {
+      const request = ++provinceRequest;
+      ++cityRequest;
+      provinceCode.value = ""; city.value = ""; cityCode.value = ""; city.disabled = true;
+      barangay.value = ""; barangayCode.value = ""; barangay.disabled = true; currentBarangays = [];
+      cityList.replaceChildren(); barangayList.replaceChildren();
+      const selected = options.find((row) => row.name.toLocaleLowerCase() === province.value.trim().toLocaleLowerCase());
+      if (!selected) return;
+      province.value = selected.name; provinceCode.value = selected.code;
+      try {
+        const region = index.regions.find((row) => row.code === selected.code && row.name === "National Capital Region (NCR)");
+        const area = region ? { cities: region.independent } : await loadSupplierArea(selected.code);
+        if (request !== provinceRequest || provinceCode.value !== selected.code) return;
+        setSupplierDatalist(cityList, area.cities || [], (row) => row.code, (row) => row.name);
+        city.disabled = false;
+      } catch { enableManualAddress(); }
+    });
+    city.addEventListener("input", async () => {
+      const request = ++cityRequest;
+      cityCode.value = ""; barangay.value = ""; barangayCode.value = ""; barangay.disabled = true; barangayList.replaceChildren();
+      const selectedProvince = options.find((row) => row.code === provinceCode.value);
+      if (!selectedProvince) return;
+      try {
+        const region = index.regions.find((row) => row.code === selectedProvince.code && row.name === "National Capital Region (NCR)");
+        const area = region ? { cities: region.independent } : await loadSupplierArea(selectedProvince.code);
+        if (request !== cityRequest || provinceCode.value !== selectedProvince.code) return;
+        const selectedCity = (area.cities || []).find((row) => row.name.toLocaleLowerCase() === city.value.trim().toLocaleLowerCase());
+        if (!selectedCity) return;
+        city.value = selectedCity.name; cityCode.value = selectedCity.code;
+        const cityArea = region ? await loadSupplierArea(selectedCity.code) : area;
+        if (request !== cityRequest || cityCode.value !== selectedCity.code) return;
+        const cityRecord = cityArea.cities.find((row) => row.code === selectedCity.code);
+        currentBarangays = cityRecord?.barangays || [];
+        setSupplierDatalist(barangayList, currentBarangays, (row) => row[0], (row) => row[1]);
+        barangay.disabled = false;
+      } catch { enableManualAddress(); }
+    });
+    barangay.addEventListener("input", () => {
+      barangayCode.value = "";
+      const selected = currentBarangays.find((row) => row[1].toLocaleLowerCase() === barangay.value.trim().toLocaleLowerCase());
+      if (selected) { barangay.value = selected[1]; barangayCode.value = selected[0]; }
+    });
+  }
   function openWorkspaceForm(panelId, formType, title, description, fields, submitLabel = "SAVE") {
     const slot = root.querySelector("#workspace-form-slot");
     if (!slot) return;
@@ -237,7 +361,9 @@
     const options = dashboardData.productOptions;
     const defaults = options.defaults;
     const variants = item ? item.variants.map(variant => ({ ...variant, hex: item.colors.find(color => color.name === variant.color)?.hex || defaults.variant.hex })) : [defaults.variant];
+    const supplierChoices = [{ value: "", label: "Select supplier" }, ...(dashboardData.suppliers || []).filter((supplier) => supplier.active).map((supplier) => ({ value: supplier.id, label: supplier.name }))];
     const fields = formField("name", "PRODUCT NAME", { value: item?.name || "", maxlength: 160 }) +
+      selectField("supplierId", "SUPPLIER", supplierChoices, item?.supplierId || "") +
       selectField("category", "CATEGORY", dashboardData.productCategories.map(value => ({ value, label: value })), item?.category || defaults.category) +
       formField("price", "PRICE (₱)", { type: "number", min: 0, max: 10000000, step: 1, value: item?.price ?? "" }) +
       formField("costPrice", "COST PRICE (₱)", { type: "number", min: 0, max: 10000000, step: "0.01", value: item?.costPrice ?? "" }) +
@@ -250,6 +376,7 @@
     openWorkspaceForm("products", item ? "product-edit" : "product-create", item ? "EDIT PRODUCT" : "ADD PRODUCT", "Manage product details, Active/Inactive status, and stock by color and size.", fields, "SAVE PRODUCT");
     const form = root.querySelector("[data-workspace-form]");
     if (item && form) { form.dataset.recordId = item.id; form.dataset.updatedAt = item.updatedAt; }
+    if (!supplierChoices.some((supplier) => supplier.value)) root.querySelector('#workspace-form-slot [type="submit"]').disabled = true;
     updateProductStockTotal();
   }
   function openPasswordForm() {
@@ -332,19 +459,26 @@
     const metrics = data.metrics;
     return '<div class="metric-grid">' +
       statCard("SALES REVENUE", money(metrics.revenue), "Completed online and walk-in sales", "₱") +
-      statCard("GROSS PROFIT", money(metrics.grossProfit), "Selling price less item cost", "↗") +
+      statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
+        metrics.estimatedSales ? "Includes estimated costs for historical sales" : "Selling price less recorded item cost", "↗") +
       statCard("COMPLETED SALES", Number(metrics.completedSales) || 0, "Delivered orders and walk-in sales", "▤") +
       statCard("UNITS SOLD", Number(metrics.unitsSold) || 0, "Units in completed sales", "⬡") +
       '</div>';
   }
   function reportChart(rows, breakdownLabel) {
     if (!rows.length) return '<p class="empty-table">No sales rows for this selection.</p>';
-    const maximum = Math.max(1, ...rows.map(row => Number(row.revenue) || 0));
-    return '<div class="sales-chart" role="img" aria-label="' + esc("Sales revenue by " + breakdownLabel) +
-      '" style="grid-template-columns:repeat(' + rows.length + ',minmax(0,1fr));column-gap:' + Math.min(10, 100 / rows.length) + 'px">' +
-      rows.map(row => '<div class="chart-column" title="' + esc(row.label + " · " + money(row.revenue)) +
-        '"><span style="height:' + Math.max(2, (Number(row.revenue) || 0) / maximum * 100) +
-        '%"></span><small>' + esc(String(row.label)) + '</small></div>').join("") + '</div>';
+    const granularity = breakdownLabel === "Month" ? "month" : breakdownLabel === "Year" ? "year" : "day";
+    const maxLabel = rows.length > 4 ? 12 : 20;
+    const values = rows.map(row => {
+      const fullLabel = String(row.label || row.key || "");
+      const dayLabel = breakdownLabel === "Date" && /^\d{4}-\d{2}-\d{2}$/.test(fullLabel)
+        ? new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(fullLabel + "T00:00:00Z"))
+        : fullLabel;
+      const characters = Array.from(dayLabel);
+      const label = characters.length > maxLabel ? characters.slice(0, maxLabel - 1).join("") + "…" : dayLabel;
+      return { day: row.key, label, tooltipLabel: fullLabel, revenue: row.revenue };
+    });
+    return dashboardSalesChart(values, breakdownLabel, granularity, "Sales by " + breakdownLabel);
   }
   function reportTopPerformers(rows) {
     if (!rows.length) return '<p class="empty-table">Top performers appear after completed sales.</p>';
@@ -368,7 +502,7 @@
     const inventoryRows = current.inventoryRows || [];
     const breakdownOptions = current.breakdownOptions || dashboardData?.reportBreakdowns || [];
     const periodOptions = current.periodOptions || dashboardData?.reportPeriodOptions || [];
-    const period = current.period || reportFilters.period || "month";
+    const period = current.period || reportFilters.period || "all";
     const periodValue = current.periodValue || reportFilters.value || "";
     const yearOptions = (current.yearOptions || reportFilters.yearOptions || []).map(year => String(year));
     const currentMonth = current.currentMonth || reportFilters.currentMonth || "";
@@ -381,20 +515,27 @@
       .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-month-control' + (period === "month" ? "" : " hidden") + '>');
     const yearControl = selectField("reportYear", "YEAR", yearOptions.map(year => ({ value: year, label: year })), yearValue, true)
       .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-year-control' + (period === "year" ? "" : " hidden") + '>');
+    const customControl = (name, label, value) => formField(name, label, { type: "date", value, required: true })
+      .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-custom-control' + (period === "custom" ? "" : " hidden") + '>');
     return '<section class="dashboard-panel sales-panel">' +
       '<div class="panel-heading"><div><div class="eyebrow">OWNER / SALES REPORT</div><h2>Completed sales</h2></div>' +
       '<div><button type="button" class="panel-link" data-action="print-report">PRINT ↗</button> ' +
       '<button type="button" class="panel-link" data-action="download-report">EXPORT CSV ↗</button></div></div>' +
       '<div class="product-catalog-filters">' +
       selectField("reportPeriod", "PERIOD", periodOptions, period, true) + monthControl + yearControl +
+      customControl("reportFrom", "FROM", reportFilters.from || "") + customControl("reportTo", "TO", reportFilters.to || "") +
       selectField("reportBreakdown", "BREAKDOWN", breakdownOptions, breakdown, true) + '</div>' +
+      '<p class="panel-footnote" data-report-range-hint role="status" hidden></p>' +
       reportMetricCards(current) +
-      '<div class="panel-footnote">' + (current.from && current.to ? esc(date(current.from) + " – " + date(current.to)) : "Choose a date range to load the Owner report.") + '</div>' +
+      '<div class="panel-footnote">' + (current.period === "all" ? "All completed sales" : current.from && current.to ? esc(date(current.from) + " – " + date(current.to)) : "Select a report period.") + '</div>' +
+      (current.metrics?.estimatedSales ? '<p class="panel-footnote">Gross profit includes estimated costs for generated historical sales. Original costs remain unchanged.</p>' :
+        current.metrics?.revenue > 0 && current.metrics?.grossProfit === 0 ? '<p class="panel-footnote">Gross profit is zero when recorded costs equal sales. Older online orders may use the current product cost when FIFO cost was not recorded.</p>' : "") +
       '</section>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
       '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">SALES BY BREAKDOWN</div><h2>' +
       esc(current.breakdownLabel || "Date") + '</h2></div></div>' +
-      reportChart(current.chartRows || [], current.breakdownLabel || "date") + '</section>' +
+      reportChart(current.chartRows || [], current.breakdownLabel || "Date") +
+      '<div class="chart-foot"><span>REVENUE BY ' + esc(String(current.breakdownLabel || "Date").toUpperCase()) + '</span><span>PHP</span></div></section>' +
       '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">TOP PERFORMERS</div><h2>By sales revenue</h2></div></div>' +
       reportTopPerformers(current.topPerformers || []) + '</section></div>' +
       '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">SALES BREAKDOWN</div><h2>Units, revenue and gross profit</h2></div></div>' +
@@ -418,23 +559,39 @@
     const periodField = panel?.querySelector('[name="reportPeriod"]');
     const monthField = panel?.querySelector('[name="reportMonth"]');
     const yearField = panel?.querySelector('[name="reportYear"]');
+    const fromField = panel?.querySelector('[name="reportFrom"]');
+    const toField = panel?.querySelector('[name="reportTo"]');
     const breakdownField = panel?.querySelector('[name="reportBreakdown"]');
-    if (periodField) reportFilters.period = periodField.value || "month";
+    if (periodField) reportFilters.period = periodField.value || "all";
     if (breakdownField) reportFilters.breakdown = breakdownField.value || "date";
     const monthControl = panel?.querySelector("[data-report-month-control]");
     const yearControl = panel?.querySelector("[data-report-year-control]");
     if (monthControl) monthControl.hidden = reportFilters.period !== "month";
     if (yearControl) yearControl.hidden = reportFilters.period !== "year";
-    const selectedValue = reportFilters.period === "year" ? yearField?.value : monthField?.value;
-    reportFilters.value = selectedValue || (reportFilters.period === "year"
-      ? reportFilters.currentYear || ""
-      : reportFilters.currentMonth || "");
+    panel?.querySelectorAll("[data-report-custom-control]").forEach(control => { control.hidden = reportFilters.period !== "custom"; });
+    if (reportFilters.period === "custom") {
+      reportFilters.from = fromField?.value || "";
+      reportFilters.to = toField?.value || "";
+    }
     const sequence = ++reportRequestSequence;
+    const rangeHint = panel?.querySelector("[data-report-range-hint]");
+    const incompleteRange = reportFilters.period === "custom" && (!reportFilters.from || !reportFilters.to || reportFilters.from > reportFilters.to);
+    if (rangeHint) {
+      rangeHint.hidden = !incompleteRange;
+      rangeHint.textContent = incompleteRange ? "Choose a valid From and To date to update the report." : "";
+    }
+    if (incompleteRange) return;
+    reportFilters.value = reportFilters.period === "year" ? yearField?.value || reportFilters.currentYear || ""
+      : reportFilters.period === "month" ? monthField?.value || reportFilters.currentMonth || "" : "";
     const query = new URLSearchParams({
       period: reportFilters.period,
       value: reportFilters.value,
       breakdown: reportFilters.breakdown
     });
+    if (reportFilters.period === "custom") {
+      query.set("from", reportFilters.from);
+      query.set("to", reportFilters.to);
+    }
     try {
       const data = await api.request("/api/reports?" + query.toString());
       if (sequence !== reportRequestSequence) return;
@@ -445,7 +602,9 @@
         breakdown: data.breakdown,
         yearOptions: data.yearOptions || [],
         currentMonth: data.currentMonth || "",
-        currentYear: data.currentYear || ""
+        currentYear: data.currentYear || "",
+        from: reportFilters.from || "",
+        to: reportFilters.to || ""
       };
       const currentPanel = root.querySelector("#reports");
       if (currentPanel) currentPanel.innerHTML = reportsPanelMarkup(data);
@@ -561,15 +720,12 @@
     const rowOptions = [{ value: "none", label: "None" }, ...dimensionOptions];
     const columnOptions = [{ value: "none", label: "None" }, ...dimensionOptions];
     if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.rows)) olapCubeState.rows = "time";
-    if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.columns)) olapCubeState.columns = "paymentMethod";
+    if (!["none", ...dims.map((item) => item.id)].includes(olapCubeState.columns)) olapCubeState.columns = "channel";
     fillCubeSelect(form.elements.namedItem("cubeRows"), rowOptions, olapCubeState.rows);
     fillCubeSelect(form.elements.namedItem("cubeColumns"), columnOptions, olapCubeState.columns);
     fillCubeSelect(form.elements.namedItem("cubeMeasure"), Object.entries(meta.measures || {}).map(([value, item]) => ({ value, label: item.label })), olapCubeState.measure);
     fillCubeSelect(form.elements.namedItem("cubeBreakdown"), dimensionOptions, olapCubeState.breakdown);
     fillCubeSelect(form.elements.namedItem("cubeTimeLevel"), (cubeDimension("time")?.levels || []).map((item) => ({ value: item.id, label: item.label })), olapCubeState.timeLevel);
-    fillCubeSelect(form.elements.namedItem("cubeScope"), [
-      { value: "all", label: "All eligible orders" }, { value: "live", label: "Live orders" }, { value: "demo", label: "Demo orders" }
-    ], olapCubeState.scope);
     if (!olapCubeState.from && meta.range?.earliest) olapCubeState.from = meta.range.earliest;
     if (!olapCubeState.to && meta.range?.latest) olapCubeState.to = meta.range.latest;
     if (meta.range?.earliest && olapCubeState.from && olapCubeState.from < meta.range.earliest) olapCubeState.from = meta.range.earliest;
@@ -645,7 +801,6 @@
     const set = (name, value) => { const field = form.elements.namedItem(name); if (field && value != null) field.value = value; };
     set("cubeRows", olapCubeState.rows);
     set("cubeColumns", olapCubeState.columns);
-    set("cubeScope", olapCubeState.scope);
     renderCubeBreadcrumbs();
   }
   function readCubeControls() {
@@ -653,7 +808,6 @@
     const form = panel?.querySelector("[data-cube-form]");
     if (!form) return;
     const value = (name) => form.elements.namedItem(name)?.value || "";
-    olapCubeState.scope = value("cubeScope") || "all";
     olapCubeState.from = value("from");
     olapCubeState.to = value("to");
     olapCubeState.rows = value("cubeRows") || "time";
@@ -683,7 +837,7 @@
       if (valueSelect) valueSelect.innerHTML = '<option value="">Choose a slice value</option>';
       return;
     }
-    const params = new URLSearchParams({ mode: "options", scope: olapCubeState.scope, dimension: dimensionId, level: levelId });
+    const params = new URLSearchParams({ mode: "options", dimension: dimensionId, level: levelId });
     try {
       const result = await api.request("/api/olap/cube?" + params.toString());
       if (panel !== root.querySelector("#analytics") || form.elements.namedItem("sliceDimension").value !== dimensionId) return;
@@ -702,7 +856,7 @@
     const status = panel.querySelector("[data-cube-status]");
     status.textContent = "Loading database dimensions and date range…";
     try {
-      const params = new URLSearchParams({ mode: "meta", scope: olapCubeState.scope });
+      const params = new URLSearchParams({ mode: "meta" });
       const meta = await api.request("/api/olap/cube?" + params.toString());
       if (version !== olapCubeSequence || panel !== root.querySelector("#analytics")) return;
       olapCubeMeta = meta;
@@ -735,7 +889,7 @@
     };
     const params = new URLSearchParams({
       rows: olapCubeState.rows, columns: olapCubeState.columns, measure: olapCubeState.measure,
-      breakdown: olapCubeState.breakdown, scope: olapCubeState.scope,
+      breakdown: olapCubeState.breakdown,
       from: olapCubeState.from, to: olapCubeState.to, level: JSON.stringify(level),
       slice: JSON.stringify(olapCubeState.slice), dice: JSON.stringify(olapCubeState.dice),
       rowPage: String(olapCubeState.rowPage), columnPage: String(olapCubeState.columnPage)
@@ -779,10 +933,10 @@
     const totals = data.totals || {};
     const metrics = panel.querySelector("[data-cube-metrics]");
     if (metrics) metrics.innerHTML = [
-      statCard("ORDER VALUE", cubeValue(totals.orderValue), "Same eligible total as Owner Reports", "₱"),
-      statCard("TRANSACTIONS", Number(totals.transactions || 0).toLocaleString("en-PH"), "Distinct orders in this sub-cube", "↗"),
-      statCard("ITEMS SOLD", Number(totals.itemsSold || 0).toLocaleString("en-PH"), "Quantity from order lines", "▤"),
-      statCard("CUSTOMERS", Number(totals.customers || 0).toLocaleString("en-PH"), "Distinct customer accounts", "♙")
+      statCard("SALES VALUE", cubeValue(totals.orderValue), "Eligible online and walk-in sales", "₱"),
+      statCard("TRANSACTIONS", Number(totals.transactions || 0).toLocaleString("en-PH"), "Distinct transactions in this sub-cube", "↗"),
+      statCard("ITEMS SOLD", Number(totals.itemsSold || 0).toLocaleString("en-PH"), "Quantity from sale lines", "▤"),
+      statCard("CUSTOMERS", Number(totals.customers || 0).toLocaleString("en-PH"), "Distinct recorded customers", "♙")
     ].join("");
     const rowMap = new Map((data.rows || []).map((item) => [item.key, item]));
     const columnMap = new Map((data.columns || []).map((item) => [item.key, item]));
@@ -842,7 +996,7 @@
     panel.querySelector("[data-cube-breakdown-title]").textContent = cubeDimension(charts.breakdownDimension)?.label || "Breakdown";
     panel.querySelector("[data-cube-status]").textContent = data.empty
       ? "No facts in this sub-cube."
-      : "Updated " + dateTime(data.generatedAt) + " · " + data.from + " to " + data.to + " · " + data.scope + " transaction scope.";
+      : "Updated " + dateTime(data.generatedAt) + " · " + data.from + " to " + data.to + " · Online and Walk-in transactions.";
     panel.querySelector('[data-cube-action="export"]').disabled = Boolean(data.empty);
     renderCubeBreadcrumbs();
   }
@@ -856,7 +1010,7 @@
     const columns = data.columns || [];
     const cellMap = new Map((data.cells || []).map((item) => [JSON.stringify([item.rowKey, item.columnKey]), item.value]));
     const lines = [
-      ["JACOH OLAP CUBE EXPLORER"], ["Generated", data.generatedAt], ["Scope", data.scope],
+      ["JACOH OLAP CUBE EXPLORER"], ["Generated", data.generatedAt], ["Transactions", "Online and Walk-in"],
       ["Date range", data.from + " to " + data.to], ["Measure", olapCubeMeta?.measures?.[data.measure]?.label || data.measure], [],
       [cubeDimension(data.rowsDimension)?.label || "All", ...columns.map((item) => item.label), "Grand total"]
     ];
@@ -938,9 +1092,9 @@
   }
   function resetCube() {
     olapCubeState = {
-      scope: "all", from: olapCubeMeta?.range?.earliest || "", to: olapCubeMeta?.range?.latest || "",
-      rows: "time", columns: "paymentMethod", measure: "orderValue", slice: null, dice: {},
-      breakdown: "product", timeLevel: "year", rowLevel: "year", columnLevel: "paymentMethod",
+      from: olapCubeMeta?.range?.earliest || "", to: olapCubeMeta?.range?.latest || "",
+      rows: "time", columns: "channel", measure: "orderValue", slice: null, dice: {},
+      breakdown: "product", timeLevel: "year", rowLevel: "year", columnLevel: "channel",
       breakdownLevel: "category", drill: [], rowPage: 1, columnPage: 1
     };
     renderCubeMeta(olapCubeMeta || { dimensions: [], measures: {}, diceOptions: {}, yearCounts: [] });
@@ -1222,6 +1376,10 @@
     return products.map(item => '<tr><td><div class="product-cell"><img src="' + esc(item.image) + '" alt="" /><div><strong>' + esc(item.name) + '</strong><small>' + esc(item.sku) + '</small></div></div></td><td>' + esc(item.category) + '</td><td>' + money(item.price) + '</td><td>' + new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(item.costPrice) + '</td><td>' + item.variantCount + '</td><td>' + item.stock + '</td><td><span class="status-pill ' + (item.active ? "status-done" : "status-new") + '">' + esc(item.status) + '</span></td><td>' + (canManage ? '<button class="table-action" type="button" data-action="edit-product" data-id="' + esc(item.id) + '">EDIT ↗</button>' : 'VIEW ONLY') + '</td></tr>').join("");
   }
   function productCatalogPanel(data) {
+    const missingSupplierProducts = data.productsWithoutSupplier || [];
+    const missingSupplierNote = data.access.role === "owner" && missingSupplierProducts.length
+      ? '<details class="panel-footnote missing-supplier-list"><summary>' + missingSupplierProducts.length + ' products need a supplier</summary><ul>' + missingSupplierProducts.map((item) => '<li>' + esc(item.name) + ' · ' + esc(item.sku) + '</li>').join("") + '</ul></details>'
+      : "";
     return '<section class="dashboard-panel table-panel module-panel" id="product-catalog"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">CATALOG</div><h2>PRODUCT</h2></div>' +
       (data.access.canManageProducts ? '<button class="panel-link" type="button" data-action="add-product">ADD PRODUCT ↗</button>' : "") +
       '</div><div class="product-catalog-filters">' +
@@ -1229,7 +1387,7 @@
       selectField("productCategory", "CATEGORY", [{ value: "", label: "All categories" }, ...data.productCategories.map(value => ({ value, label: value }))], "", false) +
       selectField("productStatus", "STATUS", [{ value: "", label: "All statuses" }, ...data.productOptions.statuses.map(value => ({ value, label: value }))], "", false) +
       selectField("productSort", "SORT", data.productOptions.sorts, data.productOptions.sorts[0].value) +
-      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>PRICE</th><th>COST PRICE</th><th>VARIANTS</th><th>TOTAL STOCK</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody data-product-catalog-rows></tbody></table></div><div class="panel-footnote">INACTIVE PRODUCTS ARE HIDDEN FROM THE SHOP. TOTAL STOCK IS THE SUM OF VARIANT STOCK.</div></section>';
+      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>PRICE</th><th>COST PRICE</th><th>VARIANTS</th><th>TOTAL STOCK</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody data-product-catalog-rows></tbody></table></div>' + missingSupplierNote + '<div class="panel-footnote">INACTIVE PRODUCTS ARE HIDDEN FROM THE SHOP. TOTAL STOCK IS THE SUM OF VARIANT STOCK.</div></section>';
   }
   function applyProductFilters() {
     const panel = root.querySelector("#product-catalog");
@@ -1582,29 +1740,82 @@
     }
   }
   function inventoryVariantRows(variants) {
-    if (!variants.length) return '<tr><td colspan="8" class="empty-table">No active product variants.</td></tr>';
+    if (!variants.length) return '<tr><td colspan="10" class="empty-table">No active product variants.</td></tr>';
+    const canManage = dashboardData?.access.role === "owner";
     return variants.map((item) => {
       const statusClass = item.status === "In Stock" ? "status-done" : "status-new";
-      const term = [item.productName,item.sku,item.color,item.size,item.category,item.supplier].join(" ");
+      const term = [item.productName,item.sku,item.color,item.size,item.category,item.supplier,item.courier].join(" ");
       return '<tr data-inventory-row data-search-row="' + esc(term) + '" data-category="' + esc(item.category) + '" data-size="' + esc(item.size) + '" data-supplier="' + esc(item.supplier) + '" data-status="' + esc(item.status) + '">' +
         '<td><strong>' + esc(item.productName) + '</strong></td><td>' + esc(item.sku) + '</td><td>' + esc(item.color) + '</td><td>' + esc(item.size) + '</td>' +
-        '<td>' + esc(item.category) + '</td><td>' + item.stock + '</td><td>' + esc(item.supplier || "—") + '</td>' +
-        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td></tr>';
+        '<td>' + esc(item.category) + '</td><td>' + item.stock + '</td><td>' + esc(item.supplier || "—") + '</td><td>' + esc(item.courier || "—") + '</td>' +
+        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td><td>' +
+        (canManage ? '<button class="table-action" type="button" data-action="adjust-stock" data-id="' + esc(item.variantId) + '">ADJUST STOCK</button>' : "") +
+        '<button class="table-action" type="button" data-action="view-lots" data-id="' + esc(item.variantId) + '">LOTS ↗</button></td></tr>';
     }).join("");
   }
-  function stockOrderRows(orders, canManage) {
+  function stockOrderRows(orders) {
     if (!orders.length) return '<tr><td colspan="9" class="empty-table">Stock orders will appear here when the Owner records an order.</td></tr>';
     return orders.map((item) => {
-      const statusClass = item.status === "Received" ? "status-done" : item.status === "Delayed" || item.status === "Cancelled" ? "status-new" : "status-processing";
-      const details = (item.items || []).map((line) => esc(line.productName) + " · " + esc(line.sku) + " · " + esc(line.color) + " / " + esc(line.size) + " × " + Number(line.quantity)).join("<br />");
-      const controls = canManage && item.rawStatus === "ordered"
-        ? '<button class="table-action" type="button" data-action="receive-stock-order" data-id="' + esc(item.id) + '">MARK RECEIVED</button><button class="table-action" type="button" data-action="cancel-stock-order" data-id="' + esc(item.id) + '">CANCEL</button>'
-        : "VIEW ONLY";
-      return '<tr><td><strong>' + esc(item.id) + '</strong><details><summary>VIEW ITEMS (' + item.totalItems + ')</summary><small>' + details + '</small></details></td>' +
-        '<td>' + esc(item.supplier) + '</td><td>' + item.totalItems + '</td><td>' + item.totalQuantity + '</td>' +
-        '<td>' + date(item.dateOrdered) + '</td><td>' + date(item.expectedArrival) + '</td><td>' + esc(item.courier) + '</td>' +
-        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td><td>' + controls + '</td></tr>';
+      const statusClass = item.status === "Received" ? "status-done" : ["Delayed","Cancelled"].includes(item.status) ? "status-new" : "status-processing";
+      const names = [...new Set((item.items || []).map(line => line.productName))].join(", ");
+      return '<tr><td><strong>' + esc(item.id) + '</strong><small>' + esc(names) + '</small></td><td>' + esc(item.supplier) + '</td><td>' + item.totalItems + '</td><td>' + item.totalQuantity + '</td>' +
+        '<td>' + date(item.dateOrdered) + '</td><td>' + date(item.expectedArrival) + '</td><td>' + esc(item.courier || "—") + '</td>' +
+        '<td><span class="status-pill ' + statusClass + '">' + esc(item.status.toUpperCase()) + '</span></td>' +
+        '<td><button class="table-action" type="button" data-action="stock-order-details" data-id="' + esc(item.id) + '">DETAILS ↗</button></td></tr>';
     }).join("");
+  }
+  function openStockOrderDetails(id) {
+    const order = (dashboardData.stockOrders || []).find(item => item.id === id);
+    if (!order) return notify("Stock order not found.", "workspace-message");
+    const slot = root.querySelector("#workspace-form-slot");
+    selectWorkspacePanel("inventory", true);
+    setInventoryTab("stock-orders");
+    slot.hidden = false; slot.dataset.panel = "inventory";
+    const items = (order.items || []).map(item => '<div class="stock-detail-line"><strong>' + esc(item.productName) + '</strong><span>' +
+      esc(item.color + " / " + item.size) + ' · ' + Number(item.quantity) + ' units</span><span>Unit cost ' +
+      (item.unitCost == null ? "Not recorded" : money(item.unitCost)) + ' · Line total ' +
+      (item.lineTotal == null ? "Not recorded" : money(item.lineTotal)) + '</span></div>').join("");
+    const history = (order.history || []).map(event => '<li><strong>' + esc(event.event) + '</strong> · ' +
+      dateTime(event.createdAt) + ' · ' + esc(event.actorName || "Unknown") + ' (' + esc(event.actorRole) + ')' +
+      (event.reason ? ' · ' + esc(event.reason) : "") + '</li>').join("");
+    const owner = dashboardData.access.role === "owner";
+    slot.innerHTML = '<section class="workspace-form-card"><div class="workspace-form-heading"><div><div class="eyebrow">STOCK ORDER / DETAILS</div><h2>' +
+      esc(order.id) + '</h2><p>' + esc(order.supplier) + ' · ' + esc(order.courier || "—") + ' · ' + esc(order.status) + '</p></div>' +
+      '<button type="button" class="workspace-form-cancel" data-action="close-form">CLOSE ×</button></div>' +
+      '<div class="stock-detail-meta">Ordered ' + date(order.dateOrdered) + ' · Expected ' + date(order.expectedArrival) +
+      (order.tracking ? ' · Tracking ' + esc(order.tracking) : "") + '</div><h3>Items</h3>' + items +
+      '<p><strong>Order total · ' + (order.totalCost == null ? "Not recorded" : money(order.totalCost)) + '</strong></p>' +
+      '<h3>Status history</h3>' + (history ? '<ul class="stock-history-list">' + history + '</ul>' : '<p>No recorded history.</p>') +
+      '<div class="workspace-form-actions">' +
+      (owner && order.rawStatus === "draft" ? '<button class="workspace-primary" type="button" data-action="place-stock-draft" data-id="' + esc(id) + '">PLACE ORDER</button>' : "") +
+      (owner && order.rawStatus === "ordered" ? '<button class="workspace-primary" type="button" data-action="receive-stock-order" data-id="' + esc(id) + '">RECEIVE ALL</button>' : "") +
+      (owner && ["draft","ordered"].includes(order.rawStatus) ? '<button class="workspace-form-cancel" type="button" data-action="cancel-stock-order" data-id="' + esc(id) + '">CANCEL ORDER</button>' : "") +
+      '</div></section>';
+    slot.scrollIntoView({ block: "nearest" });
+  }
+  async function openLots(variantId) {
+    const data = await api.request("/api/inventory/variants/" + encodeURIComponent(variantId) + "/lots");
+    const v = data.variant;
+    const dialog = document.createElement("dialog");
+    dialog.className = "lots-dialog";
+    const sourceLabels = { purchase_order: "Purchase order", opening: "Opening", adjustment: "Adjustment" };
+    const rows = data.lots.map(lot => '<tr><td data-label="Lot / PO"><strong>' + esc(lot.batchCode) + '</strong>' +
+      (lot.id === data.nextLotId ? ' <span class="status-pill status-done">NEXT OUT</span>' : "") + '</td>' +
+      '<td data-label="Received">' + date(lot.receivedAt) + '</td><td data-label="Source">' + esc(sourceLabels[lot.source] || lot.source) + '</td>' +
+      '<td data-label="Remaining / received">' + Number(lot.remainingQty) + ' / ' + Number(lot.initialQty) + '</td>' +
+      '<td data-label="Unit cost">' + money(lot.unitCost) + '</td></tr>').join("");
+    dialog.innerHTML = '<div class="lots-dialog-heading"><div><div class="eyebrow">INVENTORY / LOTS</div><h2>' + esc(v.productName) +
+      '</h2><p>' + esc(v.sku + " · " + v.color + " / " + v.size) + '</p></div><button type="button" class="workspace-form-cancel" data-close-lots>CLOSE ×</button></div>' +
+      '<p>Sales will use the oldest available lot first. Cancellations return units to the same lot once lot deductions are enabled.</p>' +
+      '<div class="lot-summary"><span>Open lots <strong>' + Number(data.openLots) + '</strong></span><span>Units in lots <strong>' + Number(data.units) +
+      '</strong></span><span>Value <strong>' + money(data.value) + '</strong></span></div>' +
+      (Number(data.units) !== Number(v.stock) ? '<p role="status">Lot units and current stock differ. Sales still use the existing stock count.</p>' : "") +
+      '<div class="lot-table-wrap"><table><thead><tr><th>LOT / PO</th><th>RECEIVED</th><th>SOURCE</th><th>REMAINING / RECEIVED</th><th>UNIT COST</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="5">No lots recorded.</td></tr>') + '</tbody></table></div>';
+    root.append(dialog);
+    dialog.querySelector("[data-close-lots]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
   }
   function stockReceiptRows(receipts) {
     if (!receipts.length) return '<tr><td colspan="9" class="empty-table">Stock receipts will appear here after the first delivery.</td></tr>';
@@ -1621,7 +1832,6 @@
   function inventoryPanel(data) {
     const variants = data.inventoryVariants || [];
     const suppliers = data.suppliers || [];
-    const activeSuppliers = suppliers.filter((item) => item.active);
     const categories = [...new Set(variants.map((item) => item.category))].filter(Boolean).sort();
     const sizes = [...new Set(variants.map((item) => item.size))].filter(Boolean).sort();
     const supplierNames = [...new Set([...suppliers.map((item) => item.name), ...variants.map((item) => item.supplier).filter(Boolean)])].sort();
@@ -1629,13 +1839,23 @@
     const filterSuppliers = [{ value: "", label: "All suppliers" }, ...supplierNames.map((value) => ({ value, label: value }))];
     const filterSizes = [{ value: "", label: "All sizes" }, ...sizes.map((value) => ({ value, label: value }))];
     const tabs = options.tabs.map((tab) => '<button type="button" class="' + (tab.id === activeInventoryTab ? "active" : "") + '" data-inventory-tab="' + esc(tab.id) + '" role="tab" aria-selected="' + (tab.id === activeInventoryTab) + '" aria-controls="' + esc(tab.id) + '">' + esc(tab.label.toUpperCase()) + '</button>').join("");
+    const canManageSuppliers = data.access.role === "owner";
     const supplierRows = suppliers.length
-      ? suppliers.map((item) => '<tr><td><strong>' + esc(item.name) + '</strong>' + (item.active ? "" : '<small>Inactive</small>') + '</td><td>' + esc(item.phone || "—") + '</td><td>' + esc(item.email || "—") + '</td></tr>').join("")
-      : '<tr><td colspan="3" class="empty-table">Add a supplier to keep supplier contacts with stock orders.</td></tr>';
+      ? suppliers.map((item) => {
+        const linkedProducts = (item.linkedProducts || []).map((product) => product.name).join(", ") || "—";
+        return '<tr><td><strong>' + esc(item.name) + '</strong><small>' + esc(item.contactPerson || "Contact person not recorded") + '</small></td>' +
+          '<td>' + esc(item.phone || "—") + '<small>' + esc(item.email || "—") + '</small></td>' +
+          '<td class="supplier-address-cell">' + esc(item.address || "Address not recorded") + '</td>' +
+          '<td>' + esc(item.inboundCourier || "—") + '</td><td class="supplier-linked-cell">' + esc(linkedProducts) + '</td>' +
+          (canManageSuppliers ? '<td><button class="table-action" type="button" data-action="edit-supplier" data-id="' + esc(item.id) + '">EDIT ↗</button></td>' : "") + '</tr>';
+      }).join("")
+      : '<tr><td class="empty-table" colspan="' + (canManageSuppliers ? "6" : "5") + '">Suppliers will appear here when the Owner adds them.</td></tr>';
     const delayedNotice = data.delayedStockOrders
       ? '<p class="panel-footnote"><span class="status-pill status-new">' + Number(data.delayedStockOrders) + ' DELAYED STOCK ORDER' + (Number(data.delayedStockOrders) === 1 ? "" : "S") + '</span> · Expected arrival has passed and the order is not yet received.</p>'
       : "";
-    return '<section class="dashboard-panel table-panel module-panel" id="inventory"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">STOCK / VARIANT CONTROL</div><h2>INVENTORY</h2></div></div>' +
+    const health = data.inventoryHealth || {};
+    return '<section class="dashboard-panel table-panel module-panel" id="inventory"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">STOCK / VARIANT CONTROL</div><h2>INVENTORY</h2>' +
+      '<p class="inventory-health-summary">' + Number(health.lowCount || 0) + ' low-stock · ' + Number(health.outCount || 0) + ' out-of-stock · Alert threshold: ' + Number(health.threshold ?? options.threshold) + '</p></div></div>' +
       '<div class="order-filters inventory-tabs" role="tablist" aria-label="Inventory sections">' + tabs + '</div>' +
       '<section data-inventory-section="inventory-list" id="inventory-list"><div class="product-catalog-filters">' +
       formField("inventorySearch", "SEARCH PRODUCT OR SKU", { required: false, placeholder: "Product name or SKU" }) +
@@ -1643,16 +1863,17 @@
       selectField("inventorySize", "SIZE", filterSizes, "", false) +
       selectField("inventorySupplier", "SUPPLIER", filterSuppliers, "", false) +
       selectField("inventoryStatus", "STATUS", [{ value: "", label: "All statuses" }, ...options.statuses.map((value) => ({ value, label: value }))], "", false) +
-      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>COLOR</th><th>SIZE</th><th>CATEGORY</th><th>STOCK</th><th>SUPPLIER</th><th>STATUS</th></tr></thead><tbody>' +
+      '</div><div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>COLOR</th><th>SIZE</th><th>CATEGORY</th><th>STOCK</th><th>SUPPLIER</th><th>INBOUND COURIER</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>' +
       inventoryVariantRows(variants) + '</tbody></table></div><div class="panel-footnote">LOW STOCK THRESHOLD · ' + Number(options.threshold) + ' UNITS · STATUS IS CALCULATED FROM STORE SETTINGS</div></section>' +
       '<section data-inventory-section="stock-orders" id="stock-orders" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INBOUND / PURCHASE ORDERS</div><h3>STOCK ORDERS</h3></div>' +
       (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-stock-order">NEW STOCK ORDER ↗</button>' : "") +
       '</div>' + delayedNotice + '<p class="panel-footnote">Suppliers are contacted outside the system (message, call or email). Update the status here when the supplier confirms.</p>' +
       '<div class="table-scroll"><table><thead><tr><th>PO ID / ITEMS</th><th>SUPPLIER</th><th>TOTAL ITEMS</th><th>TOTAL QUANTITY</th><th>DATE ORDERED</th><th>EXPECTED ARRIVAL</th><th>COURIER</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>' +
       stockOrderRows(data.stockOrders || [], data.access.role === "owner") + '</tbody></table></div>' +
-      '<div class="panel-heading panel-heading-table"><div><div class="eyebrow">CONTACT DIRECTORY</div><h3>SUPPLIERS</h3></div>' +
-      (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-supplier">ADD SUPPLIER ↗</button>' : "") +
-      '</div><div class="table-scroll"><table><thead><tr><th>SUPPLIER</th><th>PHONE</th><th>EMAIL</th></tr></thead><tbody>' + supplierRows + '</tbody></table></div></section>' +
+      '</section>' +
+      '<section data-inventory-section="suppliers" id="suppliers" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INBOUND / CONTACT DIRECTORY</div><h3>SUPPLIERS (' + suppliers.length + ')</h3></div>' +
+      (canManageSuppliers ? '<button class="panel-link" type="button" data-action="add-supplier">ADD SUPPLIER ↗</button>' : "") +
+      '</div><div class="table-scroll"><table><thead><tr><th>SUPPLIER / CONTACT</th><th>PHONE / EMAIL</th><th>ADDRESS</th><th>INBOUND COURIER</th><th>LINKED PRODUCTS</th>' + (canManageSuppliers ? '<th>ACTIONS</th>' : "") + '</tr></thead><tbody>' + supplierRows + '</tbody></table></div></section>' +
       '<section data-inventory-section="stock-received" id="stock-received" hidden><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INVENTORY / RECEIPTS</div><h3>STOCK RECEIVED</h3></div>' +
       (data.access.role === "owner" ? '<button class="panel-link" type="button" data-action="add-inventory-receipt">RECEIVE STOCK ↗</button>' : "") +
       '</div><div class="product-catalog-filters">' +
@@ -1704,67 +1925,103 @@
         (from && day < from) || (to && day > to) || (receiptTerm && !row.dataset.searchRow.toLowerCase().includes(receiptTerm)));
     });
   }
-  function stockOrderItemRow() {
-    const variants = dashboardData?.inventoryVariants || [];
-    const choices = variants.map((item) => ({
-      value: item.variantId,
-      label: item.productName + " · " + item.color + " / " + item.size + " · " + item.sku + " · " + item.stock + " on hand",
-    }));
-    const maximum = dashboardData.inventoryOptions.maxQuantity;
-    return '<div class="product-variant-row stock-order-item-row" data-stock-order-item>' +
-      selectField("variantId", "PRODUCT / VARIANT", choices) +
-      formField("quantity", "QUANTITY", { type: "number", min: dashboardData.inventoryOptions.minQuantity, max: maximum, step: 1, value: String(dashboardData.inventoryOptions.minQuantity) }) +
-      '<button type="button" class="workspace-form-cancel" data-remove-stock-order-item>REMOVE</button></div>';
+  function stockOrderSizeGrid(productId, preferredVariantId = "") {
+    const variants = (dashboardData.inventoryVariants || []).filter(item => item.productId === productId);
+    if (!variants.length) return '<p>Choose a product to enter quantities by size and color.</p>';
+    return '<div class="stock-size-grid">' + variants.map(item =>
+      '<label class="workspace-form-field" data-stock-size data-variant-id="' + esc(item.variantId) + '"><span>' +
+      esc(item.color + " / " + item.size) + '</span><input type="number" name="sizeQuantity" min="0" step="1" placeholder="0" value="' +
+      (item.variantId === preferredVariantId ? Number(item.suggestedQuantity) : "") + '" /></label>'
+    ).join("") + '</div>';
+  }
+  function stockOrderItemRow(preferredVariantId = "") {
+    const products = [...new Map((dashboardData.inventoryVariants || []).map(item => [item.productId, item.productName])).entries()];
+    const choices = [{ value: "", label: "Choose product" }, ...products.map(([value,label]) => ({ value, label }))];
+    const productId = (dashboardData.inventoryVariants || []).find(item => item.variantId === preferredVariantId)?.productId || "";
+    return '<div class="stock-order-line" data-stock-order-item>' +
+      selectField("productId", "PRODUCT", choices, productId) +
+      formField("unitCost", "UNIT COST (₱)", { type: "number", min: "0.01", step: "0.01" }) +
+      '<div class="workspace-form-field-wide" data-stock-size-grid>' + stockOrderSizeGrid(productId, preferredVariantId) + '</div>' +
+      '<button type="button" class="workspace-form-cancel" data-remove-stock-order-item>REMOVE LINE</button></div>';
   }
   function openStockForm(productId = "") {
-    const variants = dashboardData?.inventoryVariants || [];
-    const choices = variants.map((item) => ({
-      value: item.variantId,
-      productId: item.productId,
-      label: item.productName + " · " + item.color + " / " + item.size + " · " + item.sku + " · " + item.stock + " on hand",
-    }));
-    const selected = choices.find((item) => item.productId === productId)?.value || choices[0]?.value || "";
-    const options = dashboardData.inventoryOptions;
-    const supplierChoices = [{ value: "", label: "No supplier selected" }, ...(dashboardData.suppliers || []).filter((item) => item.active).map((item) => ({ value: item.id, label: item.name }))];
-    const courierChoices = [{ value: "", label: "Not recorded" }, ...(options.couriers || []).map((item) => ({ value: item.name, label: item.name }))];
-    const fields = choices.length
-      ? selectField("variantId", "PRODUCT / VARIANT", choices, selected) +
-        formField("quantity", "QUANTITY TO RECEIVE", { type: "number", min: options.minQuantity, max: options.maxQuantity, step: 1, value: String(options.minQuantity) }) +
-        selectField("supplierId", "SUPPLIER", supplierChoices, "", false) +
-        selectField("courier", "INBOUND COURIER", courierChoices, "", false) +
-        formField("tracking", "TRACKING NUMBER", { required: false, maxlength: 100 }) +
-        formField("reference", "REFERENCE / PO (OPTIONAL)", { required: false, maxlength: 64, placeholder: "Manual receipt" })
-      : '<p class="workspace-form-empty">Add an active product with variants on the Product page first.</p>';
-    const host = "inventory";
-    openWorkspaceForm(host, "stock", "RECEIVE STOCK", "Select the exact size and color receiving stock. Existing movement records are retained.", fields, "SAVE RECEIPT");
+    const variants = dashboardData.inventoryVariants || [];
+    const choices = [{ value: "", label: "Choose variant" }, ...variants.map(item => ({
+      value: item.variantId, label: item.productName + " · " + item.color + " / " + item.size + " · " + item.sku
+    }))];
+    const selected = choices.find(item => variants.some(v => v.productId === productId && v.variantId === item.value))?.value || "";
+    const supplierChoices = [{ value: "", label: "Choose supplier" }, ...(dashboardData.suppliers || []).filter(item => item.active).map(item => ({ value: item.id, label: item.name }))];
+    const courierChoices = [{ value: "", label: "Choose courier" }, ...(dashboardData.inventoryOptions.couriers || []).map(item => ({ value: item.name, label: item.name }))];
+    const fields = selectField("variantId", "PRODUCT / VARIANT", choices, selected) +
+      formField("quantity", "QUANTITY TO RECEIVE", { type: "number", min: 1, step: 1 }) +
+      formField("unitCost", "UNIT COST (₱)", { type: "number", min: "0.01", step: "0.01" }) +
+      selectField("supplierId", "SUPPLIER", supplierChoices) + selectField("courier", "INBOUND COURIER", courierChoices) +
+      formField("tracking", "TRACKING NUMBER", { required: false, maxlength: 100 }) +
+      formField("reference", "REFERENCE (OPTIONAL)", { required: false, maxlength: 64 });
+    openWorkspaceForm("inventory", "stock", "RECEIVE STOCK", "Record a delivery and its unit cost.", fields, "SAVE RECEIPT");
     setInventoryTab("stock-received");
-    if (!choices.length) root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
+    if (!variants.length) root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
   }
-  function openStockOrderForm() {
+  function openAdjustStockForm(variantId) {
+    const variant = (dashboardData.inventoryVariants || []).find(item => item.variantId === variantId);
+    if (!variant) return notify("Product variant not found.", "workspace-message");
+    const fields = formField("delta", "STOCK CHANGE (+ / −)", { type: "number", step: 1 }) +
+      formField("unitCost", "UNIT COST FOR ADDED STOCK (₱)", { type: "number", min: 0, step: "0.01", value: String(variant.costPrice ?? 0) }) +
+      textareaField("reason", "REASON", "", "Reason for the correction", true, 1000);
+    openWorkspaceForm("inventory", "stock-adjust", "ADJUST STOCK", variant.productName + " · " + variant.color + " / " + variant.size, fields, "SAVE ADJUSTMENT");
+    root.querySelector('[data-workspace-form="stock-adjust"]').dataset.recordId = variantId;
+    setInventoryTab("inventory-list");
+  }
+  function openStockOrderForm(preferredVariantId = "") {
     const options = dashboardData.inventoryOptions;
-    const suppliers = (dashboardData.suppliers || []).filter((item) => item.active);
-    const supplierChoices = [{ value: "", label: "Select supplier" }, ...suppliers.map((item) => ({ value: item.id, label: item.name }))];
-    const couriers = options.couriers || [];
-    const courierChoices = [{ value: "", label: "Select courier" }, ...couriers.map((item) => ({ value: item.name, label: item.name }))];
-    const fields = selectField("supplierId", "SUPPLIER", supplierChoices) +
-      selectField("courier", "USUAL INBOUND COURIER", courierChoices) +
+    const preferred = (dashboardData.inventoryVariants || []).find(item => item.variantId === preferredVariantId);
+    const suppliers = (dashboardData.suppliers || []).filter(item => item.active);
+    const supplierChoices = [{ value: "", label: "Choose supplier" }, ...suppliers.map(item => ({ value: item.id, label: item.name }))];
+    const courierChoices = [{ value: "", label: "Choose courier" }, ...(options.couriers || []).map(item => ({ value: item.name, label: item.name }))];
+    const statuses = preferred ? options.createStatuses.filter(item => item.value !== "received_now") : options.createStatuses;
+    const fields = selectField("supplierId", "SUPPLIER", supplierChoices, preferred?.supplierId || "") + selectField("courier", "INBOUND COURIER", courierChoices, preferred?.courier || "") +
       formField("dateOrdered", "DATE ORDERED", { type: "date", value: options.today }) +
       formField("expectedArrival", "EXPECTED ARRIVAL", { type: "date" }) +
+      selectField("status", "STATUS", statuses, preferred ? "ordered" : "") +
+      formField("tracking", "TRACKING NUMBER (OPTIONAL)", { required: false, maxlength: 100 }) +
       textareaField("notes", "NOTES", "", "Order details", false, 1000) +
-      '<div class="product-variants-editor"><div class="panel-heading"><div><div class="eyebrow">ORDER ITEMS</div><h3>PRODUCT VARIANTS</h3></div></div><p>Add each variant and quantity expected in this delivery.</p><div data-stock-order-items>' +
-      stockOrderItemRow() + '</div><button class="table-action" type="button" data-add-stock-order-item>ADD ANOTHER PRODUCT ↗</button></div>';
-    openWorkspaceForm("inventory", "stock-order", "NEW STOCK ORDER", "Record the supplier, inbound courier, expected delivery and requested product variants.", fields, "SAVE STOCK ORDER");
+      '<div class="product-variants-editor"><div class="panel-heading"><div><div class="eyebrow">ORDER ITEMS</div><h3>PRODUCTS</h3></div></div>' +
+      '<p>Enter the unit cost and quantities for the sizes and colors in each product line.</p><div data-stock-order-items>' +
+      (preferred ? '<p>Suggested quantity reaches three times the alert threshold, with at least the threshold or one unit.</p>' : "") +
+      stockOrderItemRow(preferredVariantId) + '</div><button class="table-action" type="button" data-add-stock-order-item>ADD PRODUCT ↗</button></div>';
+    openWorkspaceForm("inventory", "stock-order", "NEW STOCK ORDER", "Record the supplier and expected delivery.", fields, "SAVE STOCK ORDER");
     setInventoryTab("stock-orders");
-    if (!suppliers.length || !couriers.length || !(dashboardData.inventoryVariants || []).length) {
+    if (!suppliers.length || !options.couriers.length || !(dashboardData.inventoryVariants || []).length) {
       root.querySelector('[data-workspace-form] [type="submit"]').disabled = true;
     }
   }
-  function openSupplierForm() {
-    const fields = formField("name", "SUPPLIER NAME", { maxlength: 120 }) +
-      formField("phone", "PHONE", { required: false, maxlength: 40 }) +
-      formField("email", "EMAIL", { type: "email", required: false, maxlength: 254 });
-    openWorkspaceForm("inventory", "supplier", "ADD SUPPLIER", "Save supplier contact details for stock orders.", fields, "SAVE SUPPLIER");
+  function openCancelStockOrder(id) {
+    const fields = textareaField("reason", "CANCELLATION REASON", "", "Why is this order being cancelled?", true, 1000);
+    openWorkspaceForm("inventory", "stock-order-cancel", "CANCEL STOCK ORDER", "Enter a reason to record in the status history.", fields, "CANCEL ORDER");
+    root.querySelector('[data-workspace-form="stock-order-cancel"]').dataset.recordId = id;
     setInventoryTab("stock-orders");
+  }
+  function openSupplierForm(supplierId = "") {
+    const supplier = supplierId ? (dashboardData.suppliers || []).find((row) => row.id === supplierId) : null;
+    if (supplierId && !supplier) return notify("That supplier could not be found.", "workspace-message");
+    const courierOptions = [{ value: "", label: "Choose inbound courier" }, ...(dashboardData.inventoryOptions.couriers || []).map((courier) => ({ value: courier.name, label: courier.name }))];
+    const fields = formField("name", "SUPPLIER NAME", { value: supplier?.name || "", maxlength: 120 }) +
+      formField("contactPerson", "CONTACT PERSON", { value: supplier?.contactPerson || "", maxlength: 120 }) +
+      formField("phone", "PHONE NUMBER", { value: supplier?.phone || "", type: "tel", maxlength: 18, placeholder: "09XXXXXXXXX" }) +
+      formField("email", "EMAIL", { value: supplier?.email || "", type: "email", maxlength: 254 }) +
+      supplierAddressField("province", "PROVINCE", "supplier-provinces", supplier?.province || "") +
+      supplierAddressField("city", "CITY / MUNICIPALITY", "supplier-cities", supplier?.city || "", true) +
+      supplierAddressField("barangay", "BARANGAY", "supplier-barangays", supplier?.barangay || "", true) +
+      `<input type="hidden" name="provinceCode" value="${esc(supplier?.provinceCode || "")}" /><input type="hidden" name="cityCode" value="${esc(supplier?.cityCode || "")}" /><input type="hidden" name="barangayCode" value="${esc(supplier?.barangayCode || "")}" />` +
+      formField("streetAddress", "STREET OR BUILDING", { value: supplier?.streetAddress || "", maxlength: 180 }) +
+      formField("postalCode", "ZIP / POSTAL CODE (OPTIONAL)", { value: supplier?.postalCode || "", required: false, maxlength: 16 }) +
+      selectField("inboundCourier", "USUAL INBOUND COURIER", courierOptions, supplier?.inboundCourier || "") +
+      `<p class="workspace-form-field workspace-form-field-wide supplier-address-status" data-supplier-address-status>Loading PSA address list…</p>`;
+    openWorkspaceForm("inventory", supplier ? "supplier-edit" : "supplier", supplier ? "EDIT SUPPLIER" : "ADD SUPPLIER", "Save supplier contact and inbound delivery details. Link products by choosing this supplier in the product form.", fields, supplier ? "SAVE SUPPLIER" : "ADD SUPPLIER");
+    const form = root.querySelector('#workspace-form-slot [data-workspace-form]');
+    if (supplier && form) form.dataset.recordId = supplier.id;
+    if (form) void initializeSupplierAddress(form, supplier);
+    setInventoryTab("suppliers");
   }
   function inquiryPanel(inquiries, reviews, feedbackTabs, selectedTab = "inquiries") {
     const activeTab = selectedTab === "reviews" ? "reviews" : "inquiries";
@@ -1792,11 +2049,10 @@
   function olapReportsPanel() { return `<section class="dashboard-panel table-panel module-panel" id="analytics">${olapCubePanel()}</section>`; }
   function olapCubePanel() {
     return `<section class="cube-explorer" aria-labelledby="cube-title">
-      <div class="cube-heading"><div><div class="eyebrow">READ-ONLY / LIVE DATABASE</div><h2 id="cube-title">OLAP Cube Explorer</h2><p>Aggregate eligible online orders with the same total and status rules as Owner Reports.</p></div><div class="cube-heading-actions"><span class="cube-rolap-badge">DATABASE ROLAP</span><button type="button" class="panel-link" data-cube-action="refresh">REFRESH ↻</button><button type="button" class="panel-link" data-cube-action="reset">RESET CUBE</button><button type="button" class="panel-link" data-cube-action="export" disabled>EXPORT CSV ↗</button></div></div>
+      <div class="cube-heading"><div><div class="eyebrow">READ-ONLY / LIVE DATABASE</div><h2 id="cube-title">OLAP Cube Explorer</h2><p>Explore eligible online orders and recorded walk-in sales by channel.</p></div><div class="cube-heading-actions"><span class="cube-rolap-badge">DATABASE ROLAP</span><button type="button" class="panel-link" data-cube-action="refresh">REFRESH ↻</button><button type="button" class="panel-link" data-cube-action="reset">RESET CUBE</button><button type="button" class="panel-link" data-cube-action="export" disabled>EXPORT CSV ↗</button></div></div>
       <form class="cube-controls" data-cube-form>
         <label>FROM<input type="date" name="from" required /></label>
         <label>TO<input type="date" name="to" required /></label>
-        <label>TRANSACTIONS<select name="cubeScope"><option value="all">All eligible orders</option><option value="live">Live orders</option><option value="demo">Demo orders</option></select></label>
         <label>ROWS<select name="cubeRows"></select></label>
         <label>COLUMNS<select name="cubeColumns"></select></label>
         <label>MEASURE<select name="cubeMeasure"></select></label>
@@ -1818,10 +2074,10 @@
         <section class="cube-chart-panel"><div class="eyebrow">BREAKDOWN / SELECTED DIMENSION</div><h3 data-cube-breakdown-title>Product</h3><div data-cube-breakdown><p class="cube-chart-empty">Loading breakdown…</p></div></section>
         <section class="cube-chart-panel cube-heatmap-panel"><div class="eyebrow">TOP DIMENSION PAIRS</div><h3>Top 3 heatmap</h3><div data-cube-heatmap><p class="cube-chart-empty">Loading heatmap…</p></div></section>
       </div>
-      <div class="cube-matrix-heading"><div><div class="eyebrow">PIVOT MATRIX</div><h3>Pivot</h3><p><span data-cube-row-heading>Time / Year</span> × <span data-cube-column-heading>Payment method</span> · cell shades compare values; each cell shows its share of the filtered grand total.</p></div><button type="button" class="table-action" data-cube-action="swap-axes">SWAP ROWS / COLUMNS</button></div>
+      <div class="cube-matrix-heading"><div><div class="eyebrow">PIVOT MATRIX</div><h3>Pivot</h3><p><span data-cube-row-heading>Time / Year</span> × <span data-cube-column-heading>Channel</span> · cell shades compare values; each cell shows its share of the filtered grand total.</p></div><button type="button" class="table-action" data-cube-action="swap-axes">SWAP ROWS / COLUMNS</button></div>
       <div class="cube-table-scroll table-scroll"><table><thead data-cube-matrix-head><tr><th>Rows</th><th>Columns</th><th>Grand total</th></tr></thead><tbody data-cube-matrix-body><tr><td class="empty-table" colspan="3">No facts in this sub-cube.</td></tr></tbody></table></div>
       <div class="cube-pagination"><div><button type="button" class="table-action" data-cube-action="previous-rows" disabled>PREVIOUS ROWS</button><span data-cube-row-pages>Rows 1 / 1</span><button type="button" class="table-action" data-cube-action="next-rows" disabled>NEXT ROWS</button></div><div><button type="button" class="table-action" data-cube-action="previous-columns" disabled>PREVIOUS COLUMNS</button><span data-cube-column-pages>Columns 1 / 1</span><button type="button" class="table-action" data-cube-action="next-columns" disabled>NEXT COLUMNS</button></div></div>
-      <div class="panel-footnote">PIVOT · SLICE · DICE · DRILL-DOWN · ROLL-UP · order value follows the Owner Reports total; all values are aggregated in PostgreSQL.</div>
+      <div class="panel-footnote">PIVOT · SLICE · DICE · DRILL-DOWN · ROLL-UP · Values are aggregated from eligible online orders and recorded walk-in sales.</div>
     </section>`;
   }
   function portalUsersPanel(data) {
@@ -1964,7 +2220,7 @@
       </section>
     </div>`;
   }
-function dashboardSalesChart(values, periodLabel, granularity = "day") {
+function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitle = "Sales over time") {
     const rows = values || [];
     if (!rows.length) return '<p class="empty-table">Sales will appear after completed transactions.</p>';
     const max = Math.max(1, ...rows.map(item => Number(item.revenue) || 0));
@@ -1975,8 +2231,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       const y = 230 - i * 47.5;
       return '<line x1="70" x2="750" y1="'+y+'" y2="'+y+'" stroke="currentColor" opacity=".12"/><text x="60" y="'+(y+4)+'" text-anchor="end">'+esc(new Intl.NumberFormat("en-PH",{notation:"compact"}).format(max*i/4))+'</text>';
     }).join("");
-    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
-    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>Sales over time — vertical bars, PHP</title>'+grid+marks+'</svg>';
+    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(point.item.tooltipLabel || String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
+    return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>'+esc(chartTitle)+' — vertical bars, PHP</title>'+grid+marks+'</svg>';
   }
 
   function dashboardCategoryChart(values) {
@@ -1989,6 +2245,19 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     }).join("")+'</div>';
   }
 
+  function lowStockWatchMarkup(data) {
+    const rows = (data.inventoryVariants || []).filter(item => item.status !== "In Stock").map(item =>
+      '<div class="stock-watch-item"><div><strong>' + esc(item.productName) + '</strong><small>' +
+      esc(item.color) + ' / ' + esc(item.size) + ' · ' + esc(item.sku) + '</small></div>' +
+      '<div><strong>' + esc(item.supplier || "Supplier not recorded") + '</strong><small>' +
+      esc(item.supplierPhone || "Phone not recorded") + '</small></div><div><strong>' + Number(item.stock) +
+      ' units</strong><span class="status-pill status-new">' + esc(item.status) + '</span></div>' +
+      (data.access.role === "owner" ? '<button class="table-action" type="button" data-action="restock-pick" data-id="' + esc(item.variantId) + '">RESTOCK NOW ↗</button>' : "") + '</div>'
+    ).join("") || '<p class="empty-table">All active variants are above the alert threshold.</p>';
+    return '<section class="dashboard-panel stock-watch"><div class="panel-heading"><div><div class="eyebrow">INVENTORY / STOCK</div><h2>Low-stock watch</h2></div>' +
+      '<a class="panel-link" href="#inventory" data-workspace-nav="inventory">VIEW INVENTORY ↗</a></div><div class="stock-watch-list">' + rows + '</div></section>';
+  }
+
   function ownerDashboardMarkup(data) {
     const owner = data.ownerDashboard || {};
     const selected = owner.selectedPeriod || "today";
@@ -1999,7 +2268,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const rangeControls = '<div class="dashboard-period-controls"><div class="order-filters" role="group" aria-label="Dashboard sales period">' + periods + '</div></div>';
     const cards = [
       statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
-      statCard("GROSS PROFIT", money(metrics.grossProfit), "Selling price less item cost", "↗"),
+      statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
+        metrics.estimatedSales ? "Includes estimated costs for historical sales" : "Selling price less item cost", "↗"),
       statCard("TRANSACTIONS", Number(metrics.transactions) || 0, "Completed sales in this period", "▤"),
       statCard("AVERAGE SALE", money(metrics.averageSale), "Revenue divided by transactions", "₱"),
       statCard("ITEMS SOLD", Number(metrics.itemsSold) || 0, "Units in completed sales", "⬡"),
@@ -2030,7 +2300,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         '<section class="dashboard-operation-column"><div class="panel-heading"><div><div class="eyebrow">OWNER / OPERATIONS</div><h2>Work that needs attention</h2></div></div><div class="dashboard-operation-list" tabindex="0" role="region" aria-label="Work that needs attention">' + attention + '</div></section>' +
         '<section class="dashboard-operation-column"><div class="panel-heading"><div><div class="eyebrow">ONLINE / FULFILLMENT</div><h2>Online orders waiting for action</h2></div><a class="panel-link" href="#orders" data-workspace-nav="orders">VIEW ALL ↗</a></div><div class="dashboard-operation-list" tabindex="0" role="region" aria-label="Online orders waiting for action">' + waitingRows + '</div></section>' +
         '<section class="dashboard-operation-column"><div class="panel-heading"><div><div class="eyebrow">PRODUCT PERFORMANCE</div><h2>Top products</h2></div></div><div class="dashboard-operation-list" tabindex="0" role="region" aria-label="Top products">' + topProducts + '</div></section>' +
-      '</div></section>' +
+      '</div></section>' + lowStockWatchMarkup(data) +
       '<div class="dashboard-recent-orders">' +
         '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">ORDERS / SALES</div><h2>Recent orders</h2></div></div><div class="table-scroll"><table><thead><tr><th>ORDER / SALE</th><th>CUSTOMER</th><th>DATE</th><th>CHANNEL</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>' + recentRows + '</tbody></table></div></section>' +
       '</div>' +
@@ -2056,18 +2326,16 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
   }
 
   function hasUnreadAlerts(data) {
-    const fingerprint = alertFingerprint(data);
-    if (!fingerprint) return false;
-    try { return localStorage.getItem(alertStorageKey(data)) !== fingerprint; } catch { return true; }
+    return (data.dashboardAlerts || []).some(item => !item.read);
   }
 
   function dashboardNotificationMarkup(data) {
     const alerts = data.dashboardAlerts || [];
     const rows = alerts.map(item =>
-      '<div class="stock-alert"><span class="alert-number">!</span><div><strong>' + esc(item.productName) + ' · ' + esc(item.color) + ' / ' + esc(item.size) + '</strong><small>' + esc(item.sku) + ' · ' + Number(item.remaining) + ' remaining</small></div><span class="status-pill status-new">' + esc(item.status) + '</span></div>'
+      '<div class="stock-alert"><span class="alert-number">!</span><div><strong>' + esc(item.productName) + ' · ' + esc(item.color) + ' / ' + esc(item.size) + '</strong><small>' + esc(item.sku) + ' · ' + Number(item.remaining) + ' remaining · ' + esc(item.supplier || "Supplier not recorded") + ' · ' + esc(item.phone || "Phone not recorded") + '</small></div><span class="status-pill status-new">' + esc(item.status) + '</span></div>'
     ).join("") || '<p class="empty-table">No low-stock or out-of-stock variants.</p>';
     return '<section id="dashboard-notifications" class="dashboard-panel quick-panel workspace-notifications-popover" hidden>' +
-      '<div class="panel-heading"><div><div class="eyebrow">INVENTORY / NOTIFICATIONS</div><h2>Low-stock and out-of-stock alerts</h2></div><a class="panel-link" href="#inventory" data-workspace-nav="inventory">VIEW INVENTORY ↗</a></div>' + rows + '</section>';
+      '<div class="panel-heading"><div><div class="eyebrow">INVENTORY / NOTIFICATIONS</div><h2>Low-stock and out-of-stock alerts</h2></div><a class="panel-link" href="#inventory" data-workspace-nav="inventory">VIEW INVENTORY ↗</a></div><div class="stock-alert-list">' + rows + '</div></section>';
   }
 
   function searchResultsMarkup(results, query) {
@@ -2441,27 +2709,56 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         const variant = (dashboardData.inventoryVariants || []).find(item => item.variantId === values.variantId);
         if (!variant) throw new Error("Choose an active product variant.");
         await api.request("/api/products/" + encodeURIComponent(variant.productId) + "/stock", { method: "POST", body: JSON.stringify({
-          variantId: values.variantId, quantity: Number(values.quantity), reference: values.reference,
+          variantId: values.variantId, quantity: Number(values.quantity), unitCost: Number(values.unitCost), reference: values.reference,
           supplierId: values.supplierId, courier: values.courier, tracking: values.tracking
         }) });
         await refreshDashboard("Stock received and recorded.", root.querySelector("#workspace-form-slot")?.dataset.panel || "inventory"); return;
       }
       if (form.dataset.workspaceForm === "supplier") {
-        await api.request("/api/suppliers", { method: "POST", body: JSON.stringify({ name: values.name, phone: values.phone, email: values.email }) });
-        await refreshDashboard("Supplier saved.", "inventory"); return;
+        const supplier = { name: values.name, contactPerson: values.contactPerson, phone: values.phone, email: values.email,
+          province: values.province, provinceCode: values.provinceCode, city: values.city, cityCode: values.cityCode,
+          barangay: values.barangay, barangayCode: values.barangayCode, streetAddress: values.streetAddress,
+          postalCode: values.postalCode, inboundCourier: values.inboundCourier };
+        await api.request("/api/suppliers", { method: "POST", body: JSON.stringify(supplier) });
+        await refreshDashboard("Supplier saved.", "inventory"); setInventoryTab("suppliers"); return;
+      }
+      if (form.dataset.workspaceForm === "supplier-edit") {
+        const supplier = { name: values.name, contactPerson: values.contactPerson, phone: values.phone, email: values.email,
+          province: values.province, provinceCode: values.provinceCode, city: values.city, cityCode: values.cityCode,
+          barangay: values.barangay, barangayCode: values.barangayCode, streetAddress: values.streetAddress,
+          postalCode: values.postalCode, inboundCourier: values.inboundCourier };
+        await api.request("/api/suppliers/" + encodeURIComponent(form.dataset.recordId), { method: "PUT", body: JSON.stringify(supplier) });
+        await refreshDashboard("Supplier updated.", "inventory"); setInventoryTab("suppliers"); return;
       }
       if (form.dataset.workspaceForm === "stock-order") {
-        const items = [...form.querySelectorAll("[data-stock-order-item]")].map((row) => {
-          const variantId = row.querySelector('[name="variantId"]').value;
-          const variant = (dashboardData.inventoryVariants || []).find((item) => item.variantId === variantId);
-          if (!variant) throw new Error("Choose an active product variant for every stock order line.");
-          return { productId: variant.productId, variantId, quantity: Number(row.querySelector('[name="quantity"]').value) };
-        });
+        const items = [];
+        for (const row of form.querySelectorAll("[data-stock-order-item]")) {
+          const productId = row.querySelector('[name="productId"]').value;
+          const unitCost = Number(row.querySelector('[name="unitCost"]').value);
+          if (!productId || !Number.isFinite(unitCost) || unitCost <= 0) throw new Error("Choose a product and enter a positive unit cost for every line.");
+          const lineItems = [...row.querySelectorAll("[data-stock-size]")].map(size => ({
+            productId, variantId: size.dataset.variantId, unitCost, quantity: Number(size.querySelector("input").value)
+          })).filter(item => item.quantity > 0);
+          if (!lineItems.length) throw new Error("Enter a quantity for at least one size on each product line.");
+          items.push(...lineItems);
+        }
         await api.request("/api/stock-orders", { method: "POST", body: JSON.stringify({
           supplierId: values.supplierId, courier: values.courier, dateOrdered: values.dateOrdered,
-          expectedArrival: values.expectedArrival, notes: values.notes, items
+          expectedArrival: values.expectedArrival, status: values.status, tracking: values.tracking, notes: values.notes, items
         }) });
-        await refreshDashboard("Stock order saved.", "inventory"); return;
+        await refreshDashboard("Stock order saved.", "inventory"); setInventoryTab("stock-orders"); return;
+      }
+      if (form.dataset.workspaceForm === "stock-adjust") {
+        await api.request("/api/inventory/variants/" + encodeURIComponent(form.dataset.recordId) + "/adjust", {
+          method: "POST", body: JSON.stringify({ delta: Number(values.delta), unitCost: Number(values.unitCost), reason: values.reason })
+        });
+        await refreshDashboard("Stock adjusted.", "inventory"); setInventoryTab("inventory-list"); return;
+      }
+      if (form.dataset.workspaceForm === "stock-order-cancel") {
+        await api.request("/api/stock-orders/" + encodeURIComponent(form.dataset.recordId), {
+          method: "PATCH", body: JSON.stringify({ status: "cancelled", reason: values.reason })
+        });
+        await refreshDashboard("Stock order cancelled.", "inventory"); setInventoryTab("stock-orders"); return;
       }
       if (form.dataset.workspaceForm === "product-create" || form.dataset.workspaceForm === "product-edit") {
         const variants = [...form.querySelectorAll("[data-product-variant]")].map(row => ({
@@ -2473,7 +2770,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
           stock: Number(row.querySelector('[name="variantStock"]').value),
           expectedStock: row.dataset.variantId ? Number(row.dataset.originalStock) : undefined
         }));
-        const product = { name: values.name, category: values.category, price: Number(values.price), costPrice: Number(values.costPrice), image: values.image, description: values.description, status: values.status, variants, expectedUpdatedAt: form.dataset.updatedAt };
+        const product = { name: values.name, supplierId: values.supplierId, category: values.category, price: Number(values.price), costPrice: Number(values.costPrice), image: values.image, description: values.description, status: values.status, variants, expectedUpdatedAt: form.dataset.updatedAt };
         const editing = form.dataset.workspaceForm === "product-edit";
         await api.request(editing ? "/api/products/" + encodeURIComponent(form.dataset.recordId) : "/api/products", { method: editing ? "PUT" : "POST", body: JSON.stringify(product) });
         await refreshDashboard("Product saved.", "products");
@@ -2623,8 +2920,11 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
         panel.hidden = !panel.hidden;
         button.setAttribute("aria-expanded", String(!panel.hidden));
         if (!panel.hidden) {
-          try { localStorage.setItem(alertStorageKey(dashboardData), alertFingerprint(dashboardData)); } catch {}
-          button.querySelector("[data-alert-unread-dot]")?.remove();
+          try {
+            await api.request("/api/admin/stock-alerts/read", { method: "POST", body: "{}" });
+            (dashboardData.dashboardAlerts || []).forEach(item => { item.read = true; });
+            button.querySelector("[data-alert-unread-dot]")?.remove();
+          } catch (error) { notify(error.message, "workspace-message"); }
         }
         return;
       }
@@ -2689,18 +2989,28 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
       if (action === "download-report") { downloadReport(); return; }
       if (action === "export-inventory-report") { downloadInventoryReport(); return; }
       if (action === "print-report") { printOwnerReport(); return; }
-      if (action === "restock-pick" || action === "restock" || action === "add-inventory-receipt") { openStockForm(button.dataset.id || ""); return; }
+      if (action === "restock-pick" || action === "restock") {
+        const selected = (dashboardData.inventoryVariants || []).find(item => item.variantId === button.dataset.id || item.productId === button.dataset.id);
+        openStockOrderForm(selected?.variantId || ""); return;
+      }
+      if (action === "add-inventory-receipt") { openStockForm(); return; }
       if (action === "add-stock-order") { openStockOrderForm(); return; }
+      if (action === "stock-order-details") { openStockOrderDetails(button.dataset.id); return; }
+      if (action === "view-lots") { await openLots(button.dataset.id); return; }
+      if (action === "adjust-stock") { openAdjustStockForm(button.dataset.id); return; }
+      if (action === "place-stock-draft") {
+        await api.request("/api/stock-orders", { method: "POST", body: JSON.stringify({ draftId: button.dataset.id }) });
+        await refreshDashboard("Stock order placed.", "inventory"); setInventoryTab("stock-orders"); return;
+      }
       if (action === "add-supplier") { openSupplierForm(); return; }
+      if (action === "edit-supplier") { openSupplierForm(button.dataset.id); return; }
       if (action === "receive-stock-order") {
         if (!window.confirm("Mark this supplier order as received and add its quantities to inventory?")) return;
         await api.request("/api/stock-orders/" + encodeURIComponent(button.dataset.id), { method: "PATCH", body: JSON.stringify({ status: "received" }) });
-        await refreshDashboard("Stock order received and inventory updated.", "inventory"); return;
+        await refreshDashboard("Stock order received and inventory updated.", "inventory"); setInventoryTab("stock-orders"); return;
       }
       if (action === "cancel-stock-order") {
-        if (!window.confirm("Cancel this stock order? Its quantities will not be added to inventory.")) return;
-        await api.request("/api/stock-orders/" + encodeURIComponent(button.dataset.id), { method: "PATCH", body: JSON.stringify({ status: "cancelled" }) });
-        await refreshDashboard("Stock order cancelled.", "inventory"); return;
+        openCancelStockOrder(button.dataset.id); return;
       }
       if (action === "edit-product") { openProductForm(button.dataset.id); return; }
       if (action === "archive-product") {
@@ -2739,18 +3049,6 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const field = event.target;
     if (!field.closest("[data-cube-form]")) return;
     const name = field.name;
-    if (name === "cubeScope") {
-      olapCubeState.scope = field.value;
-      olapCubeState.from = "";
-      olapCubeState.to = "";
-      olapCubeState.slice = null;
-      olapCubeState.dice = {};
-      olapCubeState.drill = [];
-      olapCubeState.rowPage = 1;
-      olapCubeState.columnPage = 1;
-      void loadOlapCubeMeta();
-      return;
-    }
     if (name === "cubeRows" || name === "cubeColumns") {
       const axis = name === "cubeRows" ? "rows" : "columns";
       const levelKey = axis === "rows" ? "rowLevel" : "columnLevel";
@@ -2784,11 +3082,21 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
   });
 
   root.addEventListener("change", async (event) => {
+    const productChoice = event.target.closest('[data-stock-order-item] [name="productId"]');
+    if (productChoice) {
+      productChoice.closest("[data-stock-order-item]").querySelector("[data-stock-size-grid]").innerHTML = stockOrderSizeGrid(productChoice.value);
+    }
+    const supplierChoice = event.target.closest('[data-workspace-form="stock-order"] [name="supplierId"],[data-workspace-form="stock"] [name="supplierId"]');
+    if (supplierChoice) {
+      const supplier = (dashboardData.suppliers || []).find(item => item.id === supplierChoice.value);
+      const courier = supplierChoice.form?.elements.namedItem("courier");
+      if (courier) courier.value = supplier?.inboundCourier || "";
+    }
     if (event.target.closest("#product-catalog")) applyProductFilters();
     if (event.target.closest("#inventory")) applyInventoryFilters();
     if (event.target.closest("#customers")) applyWorkspaceFilters();
     if (event.target.closest("#sales")) applySalesFilters();
-    if (event.target.matches('[name="reportPeriod"],[name="reportMonth"],[name="reportYear"],[name="reportBreakdown"]')) void loadOwnerReport();
+    if (event.target.matches('[name="reportPeriod"],[name="reportMonth"],[name="reportYear"],[name="reportFrom"],[name="reportTo"],[name="reportBreakdown"]')) void loadOwnerReport();
     const saleForm = event.target.closest('[data-workspace-form="walk-in-sale"]');
     if (saleForm) updateWalkInSaleTotals(saleForm);
     const suspensionType = event.target.closest('[name="suspensionType"]');

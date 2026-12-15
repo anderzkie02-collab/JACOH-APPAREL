@@ -41,13 +41,13 @@ test("OLAP request rejects dynamic SQL names and invalid hierarchy values", () =
   ])), (error) => error.statusCode === 400);
 });
 
-test("slice, dice, drill and scope values are bound parameters, never SQL text", () => {
+test("slice, dice and drill values are bound parameters, never SQL text", () => {
   const malicious = "x'); DROP TABLE orders; --";
   const url = cubeUrl([
     ["scope", "demo"],
     ["slice", JSON.stringify({ dimension: "city", level: "city", value: malicious })],
     ["dice", JSON.stringify({ product: [malicious] })],
-    ["level", JSON.stringify({ rows: "year", columns: "paymentMethod", drill: [
+    ["level", JSON.stringify({ rows: "year", columns: "channel", drill: [
       { axis: "rows", dimension: "time", level: "year", value: malicious }
     ] })]
   ]);
@@ -55,7 +55,35 @@ test("slice, dice, drill and scope values are bound parameters, never SQL text",
   const where = cube.buildWhere({ ...request, from: new Date().toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) });
   assert.equal(where.whereSql.includes("DROP TABLE"), false);
   assert.equal(where.values.includes(malicious), true);
-  assert.equal(where.values[0], "JH-TEST-%");
+  assert.equal(request.scope, "all");
+  assert.equal(where.values.includes("JH-TEST-%"), false);
+});
+
+test("the cube combines online and walk-in transactions and ignores legacy demo/live scope", async () => {
+  assert.equal(cube.normalizeRequest(cubeUrl([])).columnsId, "channel");
+  assert.equal(cube.config.dimensions.channel.levels[0].keyExpression, "f.channel");
+  assert.match(cube.config.fact.sourceSql, /'Online'::text AS channel/);
+  assert.match(cube.config.fact.sourceSql, /l\.channel='Walk-in'/);
+  assert.match(cube.config.fact.sourceSql, /UNION ALL/);
+  for (const scope of ["all", "live", "demo"]) {
+    const request = cube.normalizeRequest(cubeUrl([["scope", scope]]));
+    assert.equal(request.scope, "all");
+    assert.equal(cube.buildWhere(request).whereSql, "WHERE 1=1");
+    const queries = [];
+    const pool = { execute: async (sql, values) => {
+      queries.push({ sql, values });
+      return [[{ earliest: null, latest: null }]];
+    } };
+    const meta = await cube.handleCubeRequest(pool, cubeUrl([["mode", "meta"], ["scope", scope]]));
+    assert.equal(meta.scope, "all");
+    assert.deepEqual(queries[0].values, []);
+    assert.doesNotMatch(queries[0].sql, /JH-TEST-|NOT LIKE|LIKE \?/);
+  }
+});
+
+test("the cube no longer renders a demo/live transaction selector", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../public/portal.js"), "utf8");
+  assert.doesNotMatch(source, /cubeScope|Demo orders|Live orders/);
 });
 
 test("the OLAP cube route is owner-only through the existing admin route guard", () => {

@@ -1,5 +1,8 @@
 const crypto = require("node:crypto");
 const { text, activity } = require("../src/security");
+const { JACOH_ORGANIZATION_ID } = require("../src/organization");
+const { applyProductStockAdjustment } = require("./stock-workflow");
+const { restoreOrder } = require("./fifo");
 const CATEGORIES = ["Hoodies", "Tees", "Outerwear", "Bottoms", "Accessories"];
 const PRODUCT_OPTIONS = {
   statuses: ["Active", "Inactive"],
@@ -14,6 +17,7 @@ const numeric = (value, name, integer = false) => {
 function normalizeProduct(body) {
   if (!body || typeof body !== "object") fail("Product details are required.");
   const name = text(body.name, 160, "Product name");
+  const supplierId = text(body.supplierId, 32, "Supplier");
   const category = text(body.category, 48, "Category");
   const description = text(body.description || "", 4000, "Description", false);
   const image = text(body.image || "/assets/jacoh-mark.svg", 500, "Image", false);
@@ -44,11 +48,11 @@ function normalizeProduct(body) {
   const sizes = [...new Set(variants.map(row => row.size))];
   const colors = [...new Map(variants.map(row => [row.color, { name: row.color, hex: row.hex }])).values()];
   if (sizes.length > 12 || colors.length > 12) fail("Use at most 12 sizes and 12 colors.");
-  return { name, category, description, image, price, costPrice, active: body.status === "Active" ? 1 : 0, variants, stock, sizes, colors, color: variants[0].color };
+  return { name, supplierId, category, description, image, price, costPrice, active: body.status === "Active" ? 1 : 0, variants, stock, sizes, colors, color: variants[0].color };
 }
 async function enrichProducts(pool, products) {
   if (!products.length) return products;
-  const [rows] = await pool.execute("SELECT id,product_id productId,sku,color,size,stock FROM product_variants WHERE active=1 ORDER BY created_at,id");
+  const [rows] = await pool.execute("SELECT id,product_id productId,sku,color,size,stock FROM product_variants WHERE organization_id=? AND active=1 ORDER BY created_at,id", [JACOH_ORGANIZATION_ID]);
   const grouped = new Map();
   for (const row of rows) {
     const list = grouped.get(row.productId) || [];
@@ -103,41 +107,37 @@ async function loadPublicProducts(pool) {
   });
 }
 async function syncProductStock(connection, productId) {
-  const [products] = await connection.execute("SELECT colors FROM products WHERE id=?", [productId]);
+  const [products] = await connection.execute("SELECT colors FROM products WHERE id=? AND organization_id=?", [productId, JACOH_ORGANIZATION_ID]);
   const oldColors = products[0]?.colors || [];
   const palette = typeof oldColors === "string" ? JSON.parse(oldColors) : oldColors;
-  const [variants] = await connection.execute("SELECT color,size FROM product_variants WHERE product_id=? AND active=1 ORDER BY created_at,id", [productId]);
+  const [variants] = await connection.execute("SELECT color,size FROM product_variants WHERE product_id=? AND organization_id=? AND active=1 ORDER BY created_at,id", [productId, JACOH_ORGANIZATION_ID]);
   const sizes = [...new Set(variants.map(row => row.size))];
   const colors = [...new Set(variants.map(row => row.color))].map(name => ({ name, hex: palette.find(row => row.name === name)?.hex || "#111111" }));
-  await connection.execute("UPDATE products SET stock=(SELECT COALESCE(SUM(stock),0) FROM product_variants WHERE product_id=? AND active=1),sizes=?::jsonb,colors=?::jsonb WHERE id=?", [productId,JSON.stringify(sizes),JSON.stringify(colors),productId]);
+  await connection.execute("SELECT set_config('jacoh.stock_sync_authorized','true',true)");
+  await connection.execute("UPDATE products SET stock=(SELECT COALESCE(SUM(stock),0) FROM product_variants WHERE product_id=? AND organization_id=? AND active=1),sizes=?::jsonb,colors=?::jsonb WHERE id=? AND organization_id=?", [productId,JACOH_ORGANIZATION_ID,JSON.stringify(sizes),JSON.stringify(colors),productId,JACOH_ORGANIZATION_ID]);
+  await connection.execute("SELECT set_config('jacoh.stock_sync_authorized','false',true)");
 }
-async function adjustVariantStock(connection, productId, selection, delta) {
+async function resolveSaleVariant(connection, productId, selection, delta) {
   if (!Number.isSafeInteger(delta) || !delta) fail("Invalid stock movement.");
-  const [products] = await connection.execute("SELECT id,seller_id,active FROM products WHERE id=? FOR UPDATE", [productId]);
+  const [products] = await connection.execute("SELECT id,seller_id,active FROM products WHERE id=? AND organization_id=? FOR UPDATE", [productId, JACOH_ORGANIZATION_ID]);
   if (!products[0]) fail("Product not found.", 404);
   let rows;
   if (selection.variantId) {
-    [rows] = await connection.execute("SELECT id,sku,stock,active FROM product_variants WHERE product_id=? AND id=? FOR UPDATE", [productId, selection.variantId]);
+    [rows] = await connection.execute("SELECT id,sku,stock,active FROM product_variants WHERE organization_id=? AND product_id=? AND id=? FOR UPDATE", [JACOH_ORGANIZATION_ID, productId, selection.variantId]);
   } else if (selection.color && selection.size) {
-    [rows] = await connection.execute("SELECT id,sku,stock,active FROM product_variants WHERE product_id=? AND lower(color)=lower(?) AND lower(size)=lower(?) FOR UPDATE", [productId, selection.color, selection.size]);
+    [rows] = await connection.execute("SELECT id,sku,stock,active FROM product_variants WHERE organization_id=? AND product_id=? AND lower(color)=lower(?) AND lower(size)=lower(?) FOR UPDATE", [JACOH_ORGANIZATION_ID, productId, selection.color, selection.size]);
   } else {
-    [rows] = await connection.execute("SELECT id,sku,stock,active FROM product_variants WHERE product_id=? AND active=1 FOR UPDATE", [productId]);
+    [rows] = await connection.execute("SELECT id,sku,stock,active FROM product_variants WHERE organization_id=? AND product_id=? AND active=1 FOR UPDATE", [JACOH_ORGANIZATION_ID, productId]);
     if (rows.length !== 1) fail("Choose the size and color receiving stock.");
   }
   const variant = rows[0];
   if (!variant) fail("That product variant is unavailable.", 409);
   if (delta < 0 && (!Number(products[0].active) || !Number(variant.active))) fail("That product variant is inactive.", 409);
   if (Number(variant.stock) + delta < 0) fail("The selected size and color have insufficient stock.", 409);
-  await connection.execute("UPDATE product_variants SET stock=stock+?,active=CASE WHEN ? > 0 THEN 1 ELSE active END,updated_at=now() WHERE id=?", [delta, delta, variant.id]);
-  await syncProductStock(connection, productId);
   return variant;
 }
-async function returnOrderStock(connection, orderId) {
-  const [lines] = await connection.execute("SELECT product_id productId,seller_id sellerId,variant_id variantId,selected_color color,selected_size size,quantity FROM order_items WHERE order_id=? ORDER BY product_id,id", [orderId]);
-  for (const line of lines) {
-    const variant = await adjustVariantStock(connection, line.productId, line, Number(line.quantity));
-    await connection.execute("INSERT INTO stock_movements (product_id,seller_id,variant_id,movement_type,quantity_delta,reference_id) VALUES (?,?,?,'cancel_return',?,?)", [line.productId,line.sellerId,variant.id,Number(line.quantity),orderId]);
-  }
+async function returnOrderStock(connection, orderId, actorId = null) {
+  return restoreOrder(connection, orderId, actorId);
 }
 async function saveProduct(pool, user, productId, body) {
   if (user.account_type !== "owner") fail("Owner access is required.", 403);
@@ -146,16 +146,21 @@ async function saveProduct(pool, user, productId, body) {
   let id = productId;
   try {
     await connection.beginTransaction();
+    const [suppliers] = await connection.execute(
+      "SELECT id FROM suppliers WHERE id=? AND organization_id=? AND active=1 FOR UPDATE",
+      [item.supplierId, JACOH_ORGANIZATION_ID]
+    );
+    if (!suppliers.length) fail("Choose an active supplier for this product.", 400);
     let existing, previous = [];
     if (id) {
-      const [rows] = await connection.execute("SELECT id,seller_id,sku,updated_at FROM products WHERE id=? FOR UPDATE", [id]);
+      const [rows] = await connection.execute("SELECT id,seller_id,sku,updated_at FROM products WHERE id=? AND organization_id=? FOR UPDATE", [id, JACOH_ORGANIZATION_ID]);
       existing = rows[0];
       if (!existing) fail("Product not found.", 404);
       if (!body.expectedUpdatedAt || new Date(body.expectedUpdatedAt).getTime() !== new Date(existing.updated_at).getTime()) fail("This product changed since you opened it. Refresh and try again.", 409);
-      [previous] = await connection.execute("SELECT id,sku,color,size,stock,active FROM product_variants WHERE product_id=? FOR UPDATE", [id]);
+      [previous] = await connection.execute("SELECT id,sku,color,size,stock,active FROM product_variants WHERE product_id=? AND organization_id=? FOR UPDATE", [id, JACOH_ORGANIZATION_ID]);
     } else {
       id = "product-" + crypto.randomBytes(10).toString("hex");
-      await connection.execute("INSERT INTO products (id,seller_id,sku,name,description,category,color,price,cost_price,image,sizes,colors,stock,active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)", [id,user.id,item.variants[0].sku,item.name,item.description,item.category,item.color,item.price,item.costPrice,item.image,JSON.stringify(item.sizes),JSON.stringify(item.colors),item.active]);
+      await connection.execute("INSERT INTO products (id,seller_id,sku,name,description,category,color,price,cost_price,image,sizes,colors,active,supplier_id,organization_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [id,user.id,item.variants[0].sku,item.name,item.description,item.category,item.color,item.price,item.costPrice,item.image,JSON.stringify(item.sizes),JSON.stringify(item.colors),item.active,item.supplierId,JACOH_ORGANIZATION_ID]);
     }
     const savedIds = new Set();
     for (const variant of item.variants) {
@@ -165,22 +170,22 @@ async function saveProduct(pool, user, productId, body) {
       if (old && (old.color !== variant.color || old.size !== variant.size)) fail("Keep an existing variant's color and size. Add a new variant for a different combination.");
       const variantId = old?.id || crypto.randomBytes(16).toString("hex");
       const delta = variant.stock - Number(old?.stock || 0);
-      const [skuOwners] = await connection.execute("SELECT id FROM products WHERE upper(sku)=? AND id<>?", [variant.sku,id]);
+      const [skuOwners] = await connection.execute("SELECT id FROM products WHERE organization_id=? AND upper(sku)=? AND id<>?", [JACOH_ORGANIZATION_ID,variant.sku,id]);
       if (skuOwners.length) fail("That SKU belongs to another product.", 409);
       if (old) {
-        await connection.execute("UPDATE product_variants SET sku=?,stock=?,active=1,updated_at=now() WHERE id=?", [variant.sku,variant.stock,variantId]);
+        await connection.execute("UPDATE product_variants SET sku=?,active=1,updated_at=now() WHERE id=? AND organization_id=?", [variant.sku,variantId,JACOH_ORGANIZATION_ID]);
       } else {
-        await connection.execute("INSERT INTO product_variants (id,product_id,sku,color,size,stock,active) VALUES (?,?,?,?,?,?,1)", [variantId,id,variant.sku,variant.color,variant.size,variant.stock]);
+        await connection.execute("INSERT INTO product_variants (id,product_id,sku,color,size,active,organization_id) VALUES (?,?,?,?,?,1,?)", [variantId,id,variant.sku,variant.color,variant.size,JACOH_ORGANIZATION_ID]);
       }
       savedIds.add(variantId);
-      if (delta) await connection.execute("INSERT INTO stock_movements (product_id,seller_id,actor_user_id,variant_id,movement_type,quantity_delta,reference_id) VALUES (?,?,?,?,?,?,?)", [id,existing?.seller_id || user.id,user.id,variantId,existing ? "adjustment" : "initial",delta,existing ? "product-edited" : "product-created"]);
+      if (delta) await applyProductStockAdjustment(connection, user, variantId, delta, item.costPrice);
     }
     for (const old of previous) {
       if (savedIds.has(old.id)) continue;
       if (Number(old.stock)) fail("A variant with stock cannot be removed. Set its stock to zero or keep it.");
-      await connection.execute("UPDATE product_variants SET active=0,updated_at=now() WHERE id=?", [old.id]);
+      await connection.execute("UPDATE product_variants SET active=0,updated_at=now() WHERE id=? AND organization_id=?", [old.id,JACOH_ORGANIZATION_ID]);
     }
-    await connection.execute("UPDATE products SET name=?,description=?,category=?,color=?,price=?,cost_price=?,image=?,sizes=?,colors=?,active=? WHERE id=?", [item.name,item.description,item.category,item.color,item.price,item.costPrice,item.image,JSON.stringify(item.sizes),JSON.stringify(item.colors),item.active,id]);
+    await connection.execute("UPDATE products SET supplier_id=?,name=?,description=?,category=?,color=?,price=?,cost_price=?,image=?,sizes=?,colors=?,active=? WHERE id=? AND organization_id=?", [item.supplierId,item.name,item.description,item.category,item.color,item.price,item.costPrice,item.image,JSON.stringify(item.sizes),JSON.stringify(item.colors),item.active,id,JACOH_ORGANIZATION_ID]);
     await syncProductStock(connection,id);
     await activity(connection,user.id,existing ? "product.updated" : "product.created",item.name);
     await connection.commit();
@@ -191,4 +196,4 @@ async function saveProduct(pool, user, productId, body) {
     throw error;
   } finally { connection.release(); }
 }
-module.exports = { CATEGORIES, PRODUCT_OPTIONS, normalizeProduct, enrichProducts, loadPublicProducts, adjustVariantStock, returnOrderStock, saveProduct };
+module.exports = { CATEGORIES, PRODUCT_OPTIONS, normalizeProduct, enrichProducts, loadPublicProducts, resolveSaleVariant, returnOrderStock, saveProduct };

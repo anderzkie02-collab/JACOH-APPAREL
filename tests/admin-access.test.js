@@ -51,6 +51,11 @@ test("Staff direct API writes and private reads are denied before business datab
       if (name === "./security") return securityStub;
       if (name === "../db/admin-access") return policy;
       if (name === "../db/products") return require("../db/products");
+      if (name === "../db/fifo") return {};
+      if (name === "../db/customer-directory" || name === "../db/walk-in-sales" || name === "../db/sales-history" || name === "../db/daily-sales-summary" || name === "../db/activity") return {};
+      if (name === "./organization") return { JACOH_ORGANIZATION_ID: "ee005c04-c44b-4db4-9964-eb3c41bd1534" };
+      if (name === "../db/inventory") return {};
+      if (name === "./supplier-address") return {};
       if (name === "../db/store-settings") return require("../db/store-settings");
       throw new Error("Unexpected module " + name);
     }
@@ -58,6 +63,7 @@ test("Staff direct API writes and private reads are denied before business datab
   const pool = { execute() { writes++; throw new Error("Forbidden business query"); } };
   const requests = [
     ["POST", "/api/products"], ["PUT", "/api/products/item"], ["DELETE", "/api/products/item"],
+    ["POST", "/api/suppliers"], ["PUT", "/api/suppliers/0123456789abcdef0123456789abcdef"],
     ["POST", "/api/products/item/stock"], ["POST", "/api/products/item/restore"], ["POST", "/api/uploads/product-image"],
     ["GET", "/api/customers"], ["GET", "/api/inquiries"], ["POST", "/api/inquiries"], ["PATCH", "/api/inquiries/1"],
     ["GET", "/api/admin/store-settings"], ["PUT", "/api/admin/store-settings"],

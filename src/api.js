@@ -7,6 +7,7 @@ const {
 } = require("./security");
 const paymongo = require("./paymongo");
 const productData = require("../db/products");
+const fifo = require("../db/fifo");
 const customerDirectoryData = require("../db/customer-directory");
 const walkInSalesData = require("../db/walk-in-sales");
 const salesHistoryData = require("../db/sales-history");
@@ -20,6 +21,7 @@ const dailySalesSummaryData = require("../db/daily-sales-summary");
 const activityData = require("../db/activity");
 const { roleOf, workspaceAccess, canCallAdminApi, ADMIN_PASSWORD_POLICY } = require("../db/admin-access");
 const { phoneNumber, deliveryAddress } = require("./customer-address");
+const { JACOH_ORGANIZATION_ID } = require("./organization");
 const olapCube = require("./olap-cube");
 
 const MAX_ADMIN_PROFILE_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -304,7 +306,10 @@ async function scopedOrderRows(pool, user, limit = 5000, transactionScope = null
 }
 
 
-const REPORT_PERIOD_OPTIONS = [{ value: "month", label: "Month" }, { value: "year", label: "Year" }];
+const REPORT_PERIOD_OPTIONS = [
+  { value: "all", label: "All time" }, { value: "month", label: "Month" },
+  { value: "year", label: "Year" }, { value: "custom", label: "Custom dates" }
+];
 const REPORT_BREAKDOWNS = [
   { value: "date", label: "Date" }, { value: "product", label: "Product" },
   { value: "category", label: "Category" }, { value: "payment_method", label: "Payment method" },
@@ -322,9 +327,9 @@ const REPORT_GROUP_EXPRESSIONS = {
   color: { key: "color", label: "color", group: "color" }
 };
 function completedSalesCteSql() {
-  return "WITH completed_sale_lines AS (SELECT transaction_id,created_at,channel,CASE WHEN channel='Walk-in' THEN 'cash' ELSE payment_method END payment_method,courier,product_id,product_name,category,size,color,units_sold,revenue,gross_profit FROM public.jacoh_completed_sale_lines), completed_sales AS (" +
+  return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,l.units_sold,l.revenue,l.gross_profit,l.uses_estimated_cost FROM public.jacoh_reporting_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
     " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue," +
-    " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold" +
+    " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,bool_or(uses_estimated_cost) uses_estimated_cost" +
     " FROM completed_sale_lines GROUP BY transaction_id,created_at,channel,payment_method,courier)";
 }
 function isValidReportDate(value) {
@@ -340,12 +345,12 @@ function reportDateInput(value, fallback, label) {
   if (!isValidReportDate(result)) throw Object.assign(new Error("Enter a valid " + label + " date."), { statusCode: 400 });
   return result;
 }
-async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
-  const period = String(rawPeriod || "month");
-  if (!["month", "year"].includes(period)) throw Object.assign(new Error("Choose Month or Year for the report."), { statusCode: 400 });
+async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue, rawFrom, rawTo) {
+  const period = String(rawPeriod || "all");
+  if (!["all", "month", "year", "custom"].includes(period)) throw Object.assign(new Error("Choose a valid report period."), { statusCode: 400 });
   const [dateRows] = await pool.execute(
     "SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today," +
-    "COALESCE((SELECT MIN((created_at AT TIME ZONE 'Asia/Manila')::date)::text FROM public.jacoh_completed_sale_lines)," +
+    "COALESCE((SELECT MIN((l.created_at AT TIME ZONE 'Asia/Manila')::date)::text FROM public.jacoh_completed_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid)," +
     "(now() AT TIME ZONE 'Asia/Manila')::date::text) earliest_date"
   );
   const today = String(dateRows[0]?.today || "");
@@ -354,10 +359,18 @@ async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
   const currentYear = Number(today.slice(0, 4));
   const firstYear = Math.min(currentYear, Number(earliest.slice(0, 4)) || currentYear);
   const yearOptions = Array.from({ length: currentYear - firstYear + 1 }, (_, index) => String(firstYear + index));
-  const value = String(rawValue || (period === "month" ? currentMonth : currentYear));
+  const value = String(rawValue || (period === "month" ? currentMonth : period === "year" ? currentYear : ""));
   let from;
   let to;
-  if (period === "month") {
+  if (period === "all") {
+    from = null;
+    to = null;
+  } else if (period === "custom") {
+    if (!rawFrom || !rawTo) throw Object.assign(new Error("Choose both report dates."), { statusCode: 400 });
+    from = reportDateInput(rawFrom, null, "from");
+    to = reportDateInput(rawTo, null, "to");
+    if (from > to) throw Object.assign(new Error("The From date must be on or before the To date."), { statusCode: 400 });
+  } else if (period === "month") {
     if (!/^\d{4}-\d{2}$/.test(value)) throw Object.assign(new Error("Choose a valid report month."), { statusCode: 400 });
     const [year, month] = value.split("-").map(Number);
     if (month < 1 || month > 12 || value > currentMonth) throw Object.assign(new Error("Choose a month through the current month."), { statusCode: 400 });
@@ -375,20 +388,29 @@ async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
 }
 async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period = "month") {
   const [dateRows] = await pool.execute("SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today,date_trunc('month',now() AT TIME ZONE 'Asia/Manila')::date::text month_start");
-  const from = reportDateInput(rawFrom, String(dateRows[0].month_start).slice(0, 10), "from");
-  const to = reportDateInput(rawTo, String(dateRows[0].today).slice(0, 10), "to");
-  if (from > to) throw Object.assign(new Error("The From date must be on or before the To date."), { statusCode: 400 });
+  const from = period === "all" ? null : reportDateInput(rawFrom, String(dateRows[0].month_start).slice(0, 10), "from");
+  const to = period === "all" ? null : reportDateInput(rawTo, String(dateRows[0].today).slice(0, 10), "to");
+  if (from && to && from > to) throw Object.assign(new Error("The From date must be on or before the To date."), { statusCode: 400 });
   const breakdown = REPORT_BREAKDOWNS.find(item => item.value === rawBreakdown) || (rawBreakdown ? null : REPORT_BREAKDOWNS[0]);
   if (!breakdown) throw Object.assign(new Error("Choose a valid report breakdown."), { statusCode: 400 });
   const salesCte = completedSalesCteSql();
-  const dateWhere = " WHERE created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila') AND created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
+  const dateWhere = " WHERE (?::date IS NULL OR created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila')) AND (?::date IS NULL OR created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila'))";
+  const dateParams = [from, from, to, to];
   const [summaryRows] = await pool.execute(
     salesCte + " SELECT COUNT(transaction_id)::int completed_sales,COALESCE(SUM(revenue),0)::numeric revenue," +
-    "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold " +
+    "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales" + dateWhere,
-    [from, to]
+    dateParams
   );
-  const group = breakdown.value === "date" && period === "year"
+  const dateSpan = from && to ? (Date.parse(to) - Date.parse(from)) / 86400000 : Infinity;
+  const dateGroup = period === "all" || dateSpan > 730 ? "year" : period === "year" || dateSpan > 31 ? "month" : "day";
+  const group = breakdown.value === "date" && dateGroup === "year"
+    ? {
+      key: "to_char(date_trunc('year',created_at AT TIME ZONE 'Asia/Manila'),'YYYY')",
+      label: "to_char(date_trunc('year',created_at AT TIME ZONE 'Asia/Manila'),'YYYY')",
+      group: "date_trunc('year',created_at AT TIME ZONE 'Asia/Manila')"
+    }
+    : breakdown.value === "date" && dateGroup === "month"
     ? {
       key: "to_char(date_trunc('month',created_at AT TIME ZONE 'Asia/Manila'),'YYYY-MM')",
       label: "to_char(date_trunc('month',created_at AT TIME ZONE 'Asia/Manila'),'Mon YYYY')",
@@ -400,7 +422,7 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
     "COALESCE(SUM(units_sold),0)::bigint units_sold,COALESCE(SUM(revenue),0)::numeric revenue," +
     "COALESCE(SUM(gross_profit),0)::numeric gross_profit FROM completed_sale_lines" + dateWhere +
     " GROUP BY " + group.group + (breakdown.value === "date" ? " ORDER BY group_key ASC" : " ORDER BY revenue DESC,group_label"),
-    [from, to]
+    dateParams
   );
   const breakdownRows = rawBreakdownRows.map(row => {
     let label = String(row.group_label ?? "Not recorded");
@@ -415,13 +437,14 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
     salesCte + " SELECT product_id,product_name,COALESCE(SUM(units_sold),0)::bigint units_sold," +
     "COALESCE(SUM(revenue),0)::numeric revenue FROM completed_sale_lines" + dateWhere +
     " GROUP BY product_id,product_name ORDER BY revenue DESC,units_sold DESC,product_name LIMIT 5",
-    [from, to]
+    dateParams
   );
   const [staffRows] = await pool.execute(
     "SELECT u.id,u.full_name staff,COUNT(s.id)::int sale_count,COALESCE(SUM(s.total),0)::numeric revenue " +
-    "FROM users u LEFT JOIN walk_in_sales s ON s.recorded_by=u.id AND s.created_at>=?::date AND s.created_at<?::date+INTERVAL '1 day' " +
-    "WHERE u.account_type='seller' GROUP BY u.id ORDER BY sale_count DESC,revenue DESC,u.full_name",
-    [from, to]
+    "FROM users u LEFT JOIN walk_in_sales s ON s.recorded_by=u.id AND (?::date IS NULL OR s.created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila')) AND (?::date IS NULL OR s.created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')) " +
+    "AND EXISTS(SELECT 1 FROM walk_in_sale_items i JOIN products p ON p.id=i.product_id WHERE i.sale_id=s.id AND p.organization_id=?::uuid) " +
+    "WHERE EXISTS(SELECT 1 FROM organization_memberships m WHERE m.user_id=u.id AND m.organization_id=?::uuid AND m.role IN ('owner','staff','seller')) GROUP BY u.id ORDER BY sale_count DESC,revenue DESC,u.full_name",
+    [...dateParams, JACOH_ORGANIZATION_ID, JACOH_ORGANIZATION_ID]
   );
   const settings = await readStoreSettings(pool);
   const inventory = await inventoryDataLayer().loadInventory(pool, settings);
@@ -434,11 +457,12 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
   }, { totalUnits: 0, lowStockCount: 0, outOfStockCount: 0 });
   const summary = summaryRows[0] || {};
   return {
-    from, to, breakdown: breakdown.value, breakdownLabel: breakdown.value === "date" && period === "year" ? "Month" : breakdown.label,
+    from, to, breakdown: breakdown.value, breakdownLabel: breakdown.value === "date" ? (dateGroup === "year" ? "Year" : dateGroup === "month" ? "Month" : "Date") : breakdown.label,
     breakdownOptions: REPORT_BREAKDOWNS,
     metrics: {
       revenue: Number(summary.revenue || 0), grossProfit: Number(summary.gross_profit || 0),
-      completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0)
+      completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0),
+      estimatedSales: Number(summary.estimated_sales || 0)
     },
     breakdownRows,
     chartRows: breakdown.value === "date" ? breakdownRows.slice(0, 31) : breakdownRows.slice(0, 10),
@@ -491,10 +515,10 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const startTime = "(?::date::timestamp AT TIME ZONE 'Asia/Manila')";
   const endTime = "((?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
   const summaryQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
-    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold " +
+    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const todayQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
-    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold " +
+    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const chartQuery = salesCte + ", calendar AS (SELECT generate_series(?::date,?::date,INTERVAL '1 day')::date sales_date) " +
     "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
@@ -522,13 +546,13 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const summary = summaryRows[0] || {};
   const todaySummary = todayRows[0] || {};
   const selectedMetrics = {
-    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),
+    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),estimatedSales:Number(summary.estimated_sales || 0),
     transactions:Number(summary.transactions || 0),
     averageSale:Number(summary.transactions) ? Number(summary.revenue) / Number(summary.transactions) : 0,
     itemsSold:Number(summary.items_sold || 0)
   };
   const todayMetrics = {
-    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),
+    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),estimatedSales:Number(todaySummary.estimated_sales || 0),
     transactions:Number(todaySummary.transactions || 0),
     averageSale:Number(todaySummary.transactions) ? Number(todaySummary.revenue) / Number(todaySummary.transactions) : 0,
     itemsSold:Number(todaySummary.items_sold || 0)
@@ -647,8 +671,8 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
   const [customerRows] = customerResult;
   const [inquiryRows] = inquiryMetricResult;
   const [activeProductResult, archivedProductResult] = await Promise.all([
-    pool.execute("SELECT p.id,p.seller_id sellerId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.active=1 ORDER BY p.created_at,p.id"),
-    pool.execute("SELECT p.id,p.seller_id sellerId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.active=0 ORDER BY p.updated_at DESC")
+    pool.execute("SELECT p.id,p.seller_id sellerId,p.supplier_id supplierId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.organization_id=? AND p.active=1 ORDER BY p.created_at,p.id", [JACOH_ORGANIZATION_ID]),
+    pool.execute("SELECT p.id,p.seller_id sellerId,p.supplier_id supplierId,p.sku,p.name,p.description,p.category,p.color,p.price,p.image,p.sizes,p.colors,p.stock,p.active,p.cost_price costPrice,p.created_at createdAt,p.updated_at updatedAt FROM products p WHERE p.organization_id=? AND p.active=0 ORDER BY p.updated_at DESC", [JACOH_ORGANIZATION_ID])
   ]);
   const [products] = activeProductResult;
   const [archivedRows] = archivedProductResult;
@@ -746,11 +770,7 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
   const [dailyRevenue] = dailyRevenueResult;
   const transactionHistory = salesHistoryData.combineRecords(orders, walkInSalesWorkspace.walkInSales);
   const historyFilters = salesHistoryData.buildFilters(transactionHistory);
-  const dashboardAlerts = (inventory.inventoryVariants || []).filter(item => item.status === "Low Stock" || item.status === "Out of Stock").map(item => ({
-    productId: item.productId, productName: item.productName, variantId: item.variantId, sku: item.sku,
-    color: item.color, size: item.size, remaining: Number(item.stock), status: item.status,
-    alertKey: [item.variantId,item.status,item.stock].join(":")
-  }));
+  const dashboardAlerts = await fifo.notifications(pool, user.id);
   let staffDashboard = null;
   if (privateAccess) {
     const today = ownerDashboard.todayMetrics;
@@ -759,7 +779,8 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
       { label: "Orders to process", value: dashboardWork.placedOrders, detail: "Placed orders", panel: "orders" },
       { label: "Orders to ship", value: dashboardWork.packedOrders, detail: "Packed orders", panel: "orders" },
       { label: "Today's sales", value: Number(today.revenue), detail: String(today.transactions) + " transactions", panel: "sales", currency: true },
-      { label: "Low-stock items", value: dashboardAlerts.length, detail: "Variants at or below the Store Settings threshold", panel: "inventory" },
+      { label: "Stock alerts", value: inventory.inventoryHealth.lowCount + inventory.inventoryHealth.outCount,
+        detail: inventory.inventoryHealth.lowCount + " low · " + inventory.inventoryHealth.outCount + " out of stock", panel: "inventory" },
       { label: "Open inquiries", value: Number(openInquiryRows[0]?.open_count || 0), detail: "Open Customer Feedback", panel: "inquiries" }
     ];
     ownerDashboard.onlineOrdersWaiting = dashboardWork.onlineOrdersWaiting;
@@ -782,10 +803,10 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     dashboardPeriodOptions: [{value:"today",label:"Today"},{value:"week",label:"Week"},{value:"month",label:"Month"}],
     reportPeriodOptions: REPORT_PERIOD_OPTIONS,
     reportBreakdowns: REPORT_BREAKDOWNS,
-    dashboardAlerts, inventoryAlertCount: dashboardAlerts.length,
+    dashboardAlerts, inventoryAlertCount: inventory.inventoryHealth.lowCount + inventory.inventoryHealth.outCount,
     productOptions: productData.PRODUCT_OPTIONS,
     productCategories: [...new Set([...productData.CATEGORIES, ...cleanProducts.map(p => p.category), ...archivedProducts.map(p => p.category)])].sort(),
-    products: cleanProducts, archivedProducts, lowStock: cleanProducts.filter((product) => product.stock <= storeSettings.receipt.lowStockThreshold), orders: transactionHistory, salesHistory: transactionHistory,
+    products: cleanProducts, archivedProducts, lowStock: inventory.inventoryVariants.filter(item => item.status !== "In Stock"), orders: transactionHistory, salesHistory: transactionHistory,
     orderStatusFilters: [{ value: "all", label: "All statuses" }, ...adminOrderStatusGroups.map(({ value, label }) => ({ value, label })), { value: "walk_in_sale", label: "Recorded sale" }],
     orderChannelOptions: historyFilters.channelOptions, orderYearOptions: historyFilters.yearOptions,
     salesHistoryFilters: historyFilters, historyPageSize: salesHistoryData.PAGE_SIZE,
@@ -1393,7 +1414,7 @@ async function dispatchApi(request, response, url, pool) {
       for (const line of [...lines].sort((a,b) => a.id.localeCompare(b.id))) {
         let product = lockedProducts.get(line.id);
         if (!product) {
-          const [items] = await connection.execute("SELECT id,seller_id,sku,name,price,sizes,colors,stock FROM products WHERE id=? AND active=1 FOR UPDATE", [line.id]);
+          const [items] = await connection.execute("SELECT id,seller_id,sku,name,price,sizes,colors,stock FROM products WHERE id=? AND organization_id=? AND active=1 FOR UPDATE", [line.id, JACOH_ORGANIZATION_ID]);
           product = items[0];
           if (product) lockedProducts.set(line.id, product);
         }
@@ -1401,7 +1422,7 @@ async function dispatchApi(request, response, url, pool) {
         if (!parsed(product.sizes).includes(line.size) || !parsed(product.colors).some((item) => item.name === line.color)) throw Object.assign(new Error(product.name + " has an invalid size or color."), { statusCode: 400 });
         if (Number(product.stock) < totalsByProduct.get(line.id)) throw Object.assign(new Error(product.name + " has insufficient stock."), { statusCode: 409 });
         subtotal += Number(product.price) * line.quantity;
-        const variant = await productData.adjustVariantStock(connection, line.id, line, -line.quantity);
+        const variant = await productData.resolveSaleVariant(connection, line.id, line, -line.quantity);
         checked.push({ ...line, variant, product, price: Number(product.price) });
       }
       if (new Set(checked.map((line) => Number(line.product.seller_id))).size > 1) {
@@ -1425,8 +1446,8 @@ async function dispatchApi(request, response, url, pool) {
       );
       await connection.execute("INSERT INTO order_receipt_details (order_id,customer_name,customer_email,customer_phone,delivery_address,delivery_city,delivery_postal_code) VALUES (?,?,?,?,?,?,?)", [orderId, name, address, phone, street, city, postal]);
       for (const line of checked) {
-        await connection.execute("INSERT INTO order_items (order_id,product_id,seller_id,sku,item_name,unit_price,quantity,selected_size,selected_color,variant_id) VALUES (?,?,?,?,?,?,?,?,?,?)", [orderId, line.id, line.product.seller_id, line.variant.sku, line.product.name, line.price, line.quantity, line.size, line.color, line.variant.id]);
-        await connection.execute("INSERT INTO stock_movements (product_id,seller_id,variant_id,movement_type,quantity_delta,reference_id) VALUES (?,?,?,'sale',?,?)", [line.id, line.product.seller_id, line.variant.id, -line.quantity, orderId]);
+        const [savedItem] = await connection.execute("INSERT INTO order_items (order_id,product_id,seller_id,sku,item_name,unit_price,quantity,selected_size,selected_color,variant_id) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id", [orderId, line.id, line.product.seller_id, line.variant.sku, line.product.name, line.price, line.quantity, line.size, line.color, line.variant.id]);
+        await fifo.deductSale(connection, "online", savedItem.insertId, signedIn.id);
       }
       await connection.commit();
       const checkout = onlinePayment
@@ -1567,15 +1588,15 @@ async function dispatchApi(request, response, url, pool) {
         const order = found[0];
         if (!order) { await connection.rollback(); return fail(response, 404, "Order not found.", "order_not_found"); }
         if (!CUSTOMER_CANCELLABLE.includes(order.status)) { await connection.rollback(); return fail(response, 409, "This order can no longer be cancelled.", "not_cancellable"); }
-        await connection.execute("UPDATE orders SET status='cancelled' WHERE id=?", [order.id]);
         const penalty = order.status === "out_for_delivery" && order.paymentMethod === "cash_on_delivery";
         let suspension = { applied: false };
         if (penalty) {
           suspension = await applyAutoSuspension(connection, order.id, customer.id);
         } else if (order.status !== "out_for_delivery") {
           // Parcel never left the store: return the stock.
-          await productData.returnOrderStock(connection, order.id);
+          await productData.returnOrderStock(connection, order.id, customer.id);
         }
+        await connection.execute("UPDATE orders SET status='cancelled' WHERE id=?", [order.id]);
         await activity(connection, customer.id, "order.cancelled_by_customer", `${order.id} (was ${order.status})`);
         await connection.commit();
         return json(response, 200, { ok: true, orderId: order.id, penalty, suspended: Boolean(suspension.applied), suspensionUntil: suspension.until || null, months: AUTO_SUSPENSION_MONTHS });
@@ -1600,6 +1621,10 @@ async function dispatchApi(request, response, url, pool) {
   if (!user) return true;
   if (!canCallAdminApi(user, method, route)) return fail(response, 403, "Access denied", "access_denied");
   if (method === "GET" && route === "/api/admin/access") return json(response, 200, { access: workspaceAccess(user) });
+  if (method === "POST" && route === "/api/admin/stock-alerts/read") {
+    await fifo.callFifo(pool, "SELECT public.jacoh_mark_stock_alerts_read(?) result", [user.id]);
+    return json(response, 200, { ok: true });
+  }
   if (route === "/api/admin/store-settings") {
     if (roleOf(user) !== "owner") return fail(response, 403, "Access denied", "access_denied");
     if (method === "GET") return json(response, 200, { settings: await readStoreSettings(pool), syncStatus: await dailySalesSummaryData.latestSyncStatus(pool) });
@@ -1757,7 +1782,7 @@ async function dispatchApi(request, response, url, pool) {
       );
       return json(response, 200, report);
     }
-    const selection = await resolveOwnerReportPeriod(pool, url.searchParams.get("period"), url.searchParams.get("value"));
+    const selection = await resolveOwnerReportPeriod(pool, url.searchParams.get("period"), url.searchParams.get("value"), url.searchParams.get("from"), url.searchParams.get("to"));
     const report = await loadOwnerReportsData(pool, selection.from, selection.to, url.searchParams.get("breakdown"), selection.period);
     return json(response, 200, {
       ...report,
@@ -1847,6 +1872,7 @@ async function dispatchApi(request, response, url, pool) {
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
+      if (next === "cancelled") await productData.returnOrderStock(connection, orderStatus[1], user.id);
       const updates = [];
       const params = [];
       if (next) { updates.push("status=?"); params.push(next); }
@@ -1858,7 +1884,6 @@ async function dispatchApi(request, response, url, pool) {
         [...params, orderStatus[1], current]
       );
       if (!updated.affectedRows) { await connection.rollback(); return fail(response, 409, "Order changed. Refresh and try again.", "invalid_transition"); }
-      if (next === "cancelled") await productData.returnOrderStock(connection, orderStatus[1]);
       const detail = next
         ? `${orderStatus[1]} → ${next}`
         : `${orderStatus[1]} · delivery details updated${courierName ? " · " + courierName : ""}${trackingNumber ? " · " + trackingNumber : ""}`;
@@ -1875,10 +1900,10 @@ async function dispatchApi(request, response, url, pool) {
 
   const restoreProductRoute = route.match(/^\/api\/products\/([a-z0-9-]+)\/restore$/i);
   if (method === "POST" && restoreProductRoute) {
-    const [rows] = await pool.execute("SELECT id,seller_id,name FROM products WHERE id=? AND active=0 LIMIT 1", [restoreProductRoute[1]]);
+    const [rows] = await pool.execute("SELECT id,seller_id,name FROM products WHERE id=? AND organization_id=? AND active=0 LIMIT 1", [restoreProductRoute[1], JACOH_ORGANIZATION_ID]);
     const product = rows[0];
     if (!product) return fail(response, 404, "Inactive product not found.", "product_not_found");
-    await pool.execute("UPDATE products SET active=1 WHERE id=? AND active=0", [product.id]);
+    await pool.execute("UPDATE products SET active=1 WHERE id=? AND organization_id=? AND active=0", [product.id, JACOH_ORGANIZATION_ID]);
     await activity(pool, user.id, "product.restored", product.name);
     return json(response, 200, { ok: true });
   }
@@ -1886,10 +1911,10 @@ async function dispatchApi(request, response, url, pool) {
   const productRoute = route.match(/^\/api\/products\/([a-z0-9-]+)$/i);
   if (productRoute && method === "PUT") return json(response, 200, await productData.saveProduct(pool, user, productRoute[1], await readJson(request)));
   if (productRoute && method === "DELETE") {
-    const [rows] = await pool.execute("SELECT id,seller_id,stock,name FROM products WHERE id=? AND active=1 LIMIT 1", [productRoute[1]]); const existing = rows[0];
+    const [rows] = await pool.execute("SELECT id,seller_id,stock,name FROM products WHERE id=? AND organization_id=? AND active=1 LIMIT 1", [productRoute[1], JACOH_ORGANIZATION_ID]); const existing = rows[0];
     if (!existing) return fail(response, 404, "Product not found.", "product_not_found");
     if (method === "DELETE") {
-      await pool.execute("UPDATE products SET active=0 WHERE id=?", [existing.id]);
+      await pool.execute("UPDATE products SET active=0 WHERE id=? AND organization_id=?", [existing.id, JACOH_ORGANIZATION_ID]);
       await activity(pool, user.id, "product.archived", existing.name);
       return json(response, 200, { ok: true });
     }
@@ -1897,8 +1922,15 @@ async function dispatchApi(request, response, url, pool) {
   }
 
   if (method === "POST" && route === "/api/suppliers") {
-    const supplier = await inventoryDataLayer().createSupplier(pool, user, await readJson(request));
+    const settings = await readStoreSettings(pool);
+    const supplier = await inventoryDataLayer().createSupplier(pool, user, await readJson(request), settings.couriers);
     return json(response, 201, { ok: true, supplier });
+  }
+  const supplierRoute = route.match(/^\/api\/suppliers\/([a-f0-9]{32})$/i);
+  if (method === "PUT" && supplierRoute) {
+    const settings = await readStoreSettings(pool);
+    const supplier = await inventoryDataLayer().updateSupplier(pool, user, supplierRoute[1], await readJson(request), settings.couriers);
+    return json(response, 200, { ok: true, supplier });
   }
   if (method === "POST" && route === "/api/stock-orders") {
     const settings = await readStoreSettings(pool);
@@ -1908,10 +1940,20 @@ async function dispatchApi(request, response, url, pool) {
   const stockOrderRoute = route.match(/^\/api\/stock-orders\/([a-z0-9-]+)$/i);
   if (method === "PATCH" && stockOrderRoute) {
     const body = await readJson(request);
-    const result = String(body.status || "").toLowerCase() === "received"
-      ? await inventoryDataLayer().receiveStockOrder(pool, user, stockOrderRoute[1])
-      : await inventoryDataLayer().changeStockOrderStatus(pool, user, stockOrderRoute[1], String(body.status || "").toLowerCase());
+    const status = String(body.status || "").toLowerCase();
+    if (!["received", "cancelled"].includes(status)) return fail(response, 400, "Choose a valid order status.", "invalid_status");
+    const result = status === "received"
+      ? await inventoryDataLayer().receiveStockOrder(pool, user, stockOrderRoute[1], body.tracking)
+      : await inventoryDataLayer().cancelStockOrder(pool, user, stockOrderRoute[1], body.reason);
     return json(response, 200, result);
+  }
+  const lotsRoute = route.match(/^\/api\/inventory\/variants\/([a-z0-9-]+)\/lots$/i);
+  if (method === "GET" && lotsRoute) {
+    return json(response, 200, await inventoryDataLayer().loadLots(pool, lotsRoute[1]));
+  }
+  const adjustmentRoute = route.match(/^\/api\/inventory\/variants\/([a-z0-9-]+)\/adjust$/i);
+  if (method === "POST" && adjustmentRoute) {
+    return json(response, 200, await inventoryDataLayer().adjustStock(pool, user, adjustmentRoute[1], await readJson(request)));
   }
   const stockRoute = route.match(/^\/api\/products\/([a-z0-9-]+)\/stock$/i);
   if (method === "POST" && stockRoute) {

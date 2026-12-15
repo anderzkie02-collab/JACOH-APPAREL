@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": []
+  },
+  "include": ["server.js", "api/**/*.js", "db/**/*.js", "src/**/*.js", "public/**/*.js", "scripts/**/*.js"],
+  "exclude": ["node_modules"]
+}
