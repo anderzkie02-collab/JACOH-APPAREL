@@ -306,7 +306,10 @@ async function scopedOrderRows(pool, user, limit = 5000, transactionScope = null
 }
 
 
-const REPORT_PERIOD_OPTIONS = [{ value: "month", label: "Month" }, { value: "year", label: "Year" }];
+const REPORT_PERIOD_OPTIONS = [
+  { value: "all", label: "All time" }, { value: "month", label: "Month" },
+  { value: "year", label: "Year" }, { value: "custom", label: "Custom dates" }
+];
 const REPORT_BREAKDOWNS = [
   { value: "date", label: "Date" }, { value: "product", label: "Product" },
   { value: "category", label: "Category" }, { value: "payment_method", label: "Payment method" },
@@ -324,9 +327,9 @@ const REPORT_GROUP_EXPRESSIONS = {
   color: { key: "color", label: "color", group: "color" }
 };
 function completedSalesCteSql() {
-  return "WITH completed_sale_lines AS (SELECT transaction_id,created_at,channel,CASE WHEN channel='Walk-in' THEN 'cash' ELSE payment_method END payment_method,courier,product_id,product_name,category,size,color,units_sold,revenue,gross_profit FROM public.jacoh_completed_sale_lines), completed_sales AS (" +
+  return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,l.units_sold,l.revenue,l.gross_profit,l.uses_estimated_cost FROM public.jacoh_reporting_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
     " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue," +
-    " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold" +
+    " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,bool_or(uses_estimated_cost) uses_estimated_cost" +
     " FROM completed_sale_lines GROUP BY transaction_id,created_at,channel,payment_method,courier)";
 }
 function isValidReportDate(value) {
@@ -342,12 +345,12 @@ function reportDateInput(value, fallback, label) {
   if (!isValidReportDate(result)) throw Object.assign(new Error("Enter a valid " + label + " date."), { statusCode: 400 });
   return result;
 }
-async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
-  const period = String(rawPeriod || "month");
-  if (!["month", "year"].includes(period)) throw Object.assign(new Error("Choose Month or Year for the report."), { statusCode: 400 });
+async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue, rawFrom, rawTo) {
+  const period = String(rawPeriod || "all");
+  if (!["all", "month", "year", "custom"].includes(period)) throw Object.assign(new Error("Choose a valid report period."), { statusCode: 400 });
   const [dateRows] = await pool.execute(
     "SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today," +
-    "COALESCE((SELECT MIN((created_at AT TIME ZONE 'Asia/Manila')::date)::text FROM public.jacoh_completed_sale_lines)," +
+    "COALESCE((SELECT MIN((l.created_at AT TIME ZONE 'Asia/Manila')::date)::text FROM public.jacoh_completed_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid)," +
     "(now() AT TIME ZONE 'Asia/Manila')::date::text) earliest_date"
   );
   const today = String(dateRows[0]?.today || "");
@@ -356,10 +359,18 @@ async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
   const currentYear = Number(today.slice(0, 4));
   const firstYear = Math.min(currentYear, Number(earliest.slice(0, 4)) || currentYear);
   const yearOptions = Array.from({ length: currentYear - firstYear + 1 }, (_, index) => String(firstYear + index));
-  const value = String(rawValue || (period === "month" ? currentMonth : currentYear));
+  const value = String(rawValue || (period === "month" ? currentMonth : period === "year" ? currentYear : ""));
   let from;
   let to;
-  if (period === "month") {
+  if (period === "all") {
+    from = null;
+    to = null;
+  } else if (period === "custom") {
+    if (!rawFrom || !rawTo) throw Object.assign(new Error("Choose both report dates."), { statusCode: 400 });
+    from = reportDateInput(rawFrom, null, "from");
+    to = reportDateInput(rawTo, null, "to");
+    if (from > to) throw Object.assign(new Error("The From date must be on or before the To date."), { statusCode: 400 });
+  } else if (period === "month") {
     if (!/^\d{4}-\d{2}$/.test(value)) throw Object.assign(new Error("Choose a valid report month."), { statusCode: 400 });
     const [year, month] = value.split("-").map(Number);
     if (month < 1 || month > 12 || value > currentMonth) throw Object.assign(new Error("Choose a month through the current month."), { statusCode: 400 });
@@ -377,20 +388,29 @@ async function resolveOwnerReportPeriod(pool, rawPeriod, rawValue) {
 }
 async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period = "month") {
   const [dateRows] = await pool.execute("SELECT (now() AT TIME ZONE 'Asia/Manila')::date::text today,date_trunc('month',now() AT TIME ZONE 'Asia/Manila')::date::text month_start");
-  const from = reportDateInput(rawFrom, String(dateRows[0].month_start).slice(0, 10), "from");
-  const to = reportDateInput(rawTo, String(dateRows[0].today).slice(0, 10), "to");
-  if (from > to) throw Object.assign(new Error("The From date must be on or before the To date."), { statusCode: 400 });
+  const from = period === "all" ? null : reportDateInput(rawFrom, String(dateRows[0].month_start).slice(0, 10), "from");
+  const to = period === "all" ? null : reportDateInput(rawTo, String(dateRows[0].today).slice(0, 10), "to");
+  if (from && to && from > to) throw Object.assign(new Error("The From date must be on or before the To date."), { statusCode: 400 });
   const breakdown = REPORT_BREAKDOWNS.find(item => item.value === rawBreakdown) || (rawBreakdown ? null : REPORT_BREAKDOWNS[0]);
   if (!breakdown) throw Object.assign(new Error("Choose a valid report breakdown."), { statusCode: 400 });
   const salesCte = completedSalesCteSql();
-  const dateWhere = " WHERE created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila') AND created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
+  const dateWhere = " WHERE (?::date IS NULL OR created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila')) AND (?::date IS NULL OR created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila'))";
+  const dateParams = [from, from, to, to];
   const [summaryRows] = await pool.execute(
     salesCte + " SELECT COUNT(transaction_id)::int completed_sales,COALESCE(SUM(revenue),0)::numeric revenue," +
-    "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold " +
+    "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales" + dateWhere,
-    [from, to]
+    dateParams
   );
-  const group = breakdown.value === "date" && period === "year"
+  const dateSpan = from && to ? (Date.parse(to) - Date.parse(from)) / 86400000 : Infinity;
+  const dateGroup = period === "all" || dateSpan > 730 ? "year" : period === "year" || dateSpan > 31 ? "month" : "day";
+  const group = breakdown.value === "date" && dateGroup === "year"
+    ? {
+      key: "to_char(date_trunc('year',created_at AT TIME ZONE 'Asia/Manila'),'YYYY')",
+      label: "to_char(date_trunc('year',created_at AT TIME ZONE 'Asia/Manila'),'YYYY')",
+      group: "date_trunc('year',created_at AT TIME ZONE 'Asia/Manila')"
+    }
+    : breakdown.value === "date" && dateGroup === "month"
     ? {
       key: "to_char(date_trunc('month',created_at AT TIME ZONE 'Asia/Manila'),'YYYY-MM')",
       label: "to_char(date_trunc('month',created_at AT TIME ZONE 'Asia/Manila'),'Mon YYYY')",
@@ -402,7 +422,7 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
     "COALESCE(SUM(units_sold),0)::bigint units_sold,COALESCE(SUM(revenue),0)::numeric revenue," +
     "COALESCE(SUM(gross_profit),0)::numeric gross_profit FROM completed_sale_lines" + dateWhere +
     " GROUP BY " + group.group + (breakdown.value === "date" ? " ORDER BY group_key ASC" : " ORDER BY revenue DESC,group_label"),
-    [from, to]
+    dateParams
   );
   const breakdownRows = rawBreakdownRows.map(row => {
     let label = String(row.group_label ?? "Not recorded");
@@ -417,13 +437,14 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
     salesCte + " SELECT product_id,product_name,COALESCE(SUM(units_sold),0)::bigint units_sold," +
     "COALESCE(SUM(revenue),0)::numeric revenue FROM completed_sale_lines" + dateWhere +
     " GROUP BY product_id,product_name ORDER BY revenue DESC,units_sold DESC,product_name LIMIT 5",
-    [from, to]
+    dateParams
   );
   const [staffRows] = await pool.execute(
     "SELECT u.id,u.full_name staff,COUNT(s.id)::int sale_count,COALESCE(SUM(s.total),0)::numeric revenue " +
-    "FROM users u LEFT JOIN walk_in_sales s ON s.recorded_by=u.id AND s.created_at>=?::date AND s.created_at<?::date+INTERVAL '1 day' " +
-    "WHERE u.account_type='seller' GROUP BY u.id ORDER BY sale_count DESC,revenue DESC,u.full_name",
-    [from, to]
+    "FROM users u LEFT JOIN walk_in_sales s ON s.recorded_by=u.id AND (?::date IS NULL OR s.created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila')) AND (?::date IS NULL OR s.created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')) " +
+    "AND EXISTS(SELECT 1 FROM walk_in_sale_items i JOIN products p ON p.id=i.product_id WHERE i.sale_id=s.id AND p.organization_id=?::uuid) " +
+    "WHERE EXISTS(SELECT 1 FROM organization_memberships m WHERE m.user_id=u.id AND m.organization_id=?::uuid AND m.role IN ('owner','staff','seller')) GROUP BY u.id ORDER BY sale_count DESC,revenue DESC,u.full_name",
+    [...dateParams, JACOH_ORGANIZATION_ID, JACOH_ORGANIZATION_ID]
   );
   const settings = await readStoreSettings(pool);
   const inventory = await inventoryDataLayer().loadInventory(pool, settings);
@@ -436,11 +457,12 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
   }, { totalUnits: 0, lowStockCount: 0, outOfStockCount: 0 });
   const summary = summaryRows[0] || {};
   return {
-    from, to, breakdown: breakdown.value, breakdownLabel: breakdown.value === "date" && period === "year" ? "Month" : breakdown.label,
+    from, to, breakdown: breakdown.value, breakdownLabel: breakdown.value === "date" ? (dateGroup === "year" ? "Year" : dateGroup === "month" ? "Month" : "Date") : breakdown.label,
     breakdownOptions: REPORT_BREAKDOWNS,
     metrics: {
       revenue: Number(summary.revenue || 0), grossProfit: Number(summary.gross_profit || 0),
-      completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0)
+      completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0),
+      estimatedSales: Number(summary.estimated_sales || 0)
     },
     breakdownRows,
     chartRows: breakdown.value === "date" ? breakdownRows.slice(0, 31) : breakdownRows.slice(0, 10),
@@ -493,10 +515,10 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const startTime = "(?::date::timestamp AT TIME ZONE 'Asia/Manila')";
   const endTime = "((?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
   const summaryQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
-    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold " +
+    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const todayQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
-    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold " +
+    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const chartQuery = salesCte + ", calendar AS (SELECT generate_series(?::date,?::date,INTERVAL '1 day')::date sales_date) " +
     "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
@@ -524,13 +546,13 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const summary = summaryRows[0] || {};
   const todaySummary = todayRows[0] || {};
   const selectedMetrics = {
-    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),
+    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),estimatedSales:Number(summary.estimated_sales || 0),
     transactions:Number(summary.transactions || 0),
     averageSale:Number(summary.transactions) ? Number(summary.revenue) / Number(summary.transactions) : 0,
     itemsSold:Number(summary.items_sold || 0)
   };
   const todayMetrics = {
-    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),
+    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),estimatedSales:Number(todaySummary.estimated_sales || 0),
     transactions:Number(todaySummary.transactions || 0),
     averageSale:Number(todaySummary.transactions) ? Number(todaySummary.revenue) / Number(todaySummary.transactions) : 0,
     itemsSold:Number(todaySummary.items_sold || 0)
@@ -1760,7 +1782,7 @@ async function dispatchApi(request, response, url, pool) {
       );
       return json(response, 200, report);
     }
-    const selection = await resolveOwnerReportPeriod(pool, url.searchParams.get("period"), url.searchParams.get("value"));
+    const selection = await resolveOwnerReportPeriod(pool, url.searchParams.get("period"), url.searchParams.get("value"), url.searchParams.get("from"), url.searchParams.get("to"));
     const report = await loadOwnerReportsData(pool, selection.from, selection.to, url.searchParams.get("breakdown"), selection.period);
     return json(response, 200, {
       ...report,

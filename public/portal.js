@@ -27,7 +27,7 @@
   let activityRequestSequence = 0;
   let ownerReportData = null;
   let reportRequestSequence = 0;
-  let reportFilters = { period: "month", value: "", breakdown: "date", yearOptions: [], currentMonth: "", currentYear: "" };
+  let reportFilters = { period: "all", value: "", breakdown: "date", yearOptions: [], currentMonth: "", currentYear: "", from: "", to: "" };
   let pendingWalkInSaleDraft = null;
   let olapCubeMeta = null;
   let olapCubeData = null;
@@ -459,7 +459,8 @@
     const metrics = data.metrics;
     return '<div class="metric-grid">' +
       statCard("SALES REVENUE", money(metrics.revenue), "Completed online and walk-in sales", "₱") +
-      statCard("GROSS PROFIT", money(metrics.grossProfit), "Selling price less item cost", "↗") +
+      statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
+        metrics.estimatedSales ? "Includes estimated costs for historical sales" : "Selling price less recorded item cost", "↗") +
       statCard("COMPLETED SALES", Number(metrics.completedSales) || 0, "Delivered orders and walk-in sales", "▤") +
       statCard("UNITS SOLD", Number(metrics.unitsSold) || 0, "Units in completed sales", "⬡") +
       '</div>';
@@ -495,7 +496,7 @@
     const inventoryRows = current.inventoryRows || [];
     const breakdownOptions = current.breakdownOptions || dashboardData?.reportBreakdowns || [];
     const periodOptions = current.periodOptions || dashboardData?.reportPeriodOptions || [];
-    const period = current.period || reportFilters.period || "month";
+    const period = current.period || reportFilters.period || "all";
     const periodValue = current.periodValue || reportFilters.value || "";
     const yearOptions = (current.yearOptions || reportFilters.yearOptions || []).map(year => String(year));
     const currentMonth = current.currentMonth || reportFilters.currentMonth || "";
@@ -508,15 +509,21 @@
       .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-month-control' + (period === "month" ? "" : " hidden") + '>');
     const yearControl = selectField("reportYear", "YEAR", yearOptions.map(year => ({ value: year, label: year })), yearValue, true)
       .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-year-control' + (period === "year" ? "" : " hidden") + '>');
+    const customControl = (name, label, value) => formField(name, label, { type: "date", value, required: true })
+      .replace('<label class="workspace-form-field">', '<label class="workspace-form-field" data-report-custom-control' + (period === "custom" ? "" : " hidden") + '>');
     return '<section class="dashboard-panel sales-panel">' +
       '<div class="panel-heading"><div><div class="eyebrow">OWNER / SALES REPORT</div><h2>Completed sales</h2></div>' +
       '<div><button type="button" class="panel-link" data-action="print-report">PRINT ↗</button> ' +
       '<button type="button" class="panel-link" data-action="download-report">EXPORT CSV ↗</button></div></div>' +
       '<div class="product-catalog-filters">' +
       selectField("reportPeriod", "PERIOD", periodOptions, period, true) + monthControl + yearControl +
+      customControl("reportFrom", "FROM", reportFilters.from || "") + customControl("reportTo", "TO", reportFilters.to || "") +
       selectField("reportBreakdown", "BREAKDOWN", breakdownOptions, breakdown, true) + '</div>' +
+      '<p class="panel-footnote" data-report-range-hint role="status" hidden></p>' +
       reportMetricCards(current) +
-      '<div class="panel-footnote">' + (current.from && current.to ? esc(date(current.from) + " – " + date(current.to)) : "Choose a date range to load the Owner report.") + '</div>' +
+      '<div class="panel-footnote">' + (current.period === "all" ? "All completed sales" : current.from && current.to ? esc(date(current.from) + " – " + date(current.to)) : "Select a report period.") + '</div>' +
+      (current.metrics?.estimatedSales ? '<p class="panel-footnote">Gross profit includes estimated costs for generated historical sales. Original costs remain unchanged.</p>' :
+        current.metrics?.revenue > 0 && current.metrics?.grossProfit === 0 ? '<p class="panel-footnote">Gross profit is zero when recorded costs equal sales. Older online orders may use the current product cost when FIFO cost was not recorded.</p>' : "") +
       '</section>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
       '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">SALES BY BREAKDOWN</div><h2>' +
@@ -545,23 +552,39 @@
     const periodField = panel?.querySelector('[name="reportPeriod"]');
     const monthField = panel?.querySelector('[name="reportMonth"]');
     const yearField = panel?.querySelector('[name="reportYear"]');
+    const fromField = panel?.querySelector('[name="reportFrom"]');
+    const toField = panel?.querySelector('[name="reportTo"]');
     const breakdownField = panel?.querySelector('[name="reportBreakdown"]');
-    if (periodField) reportFilters.period = periodField.value || "month";
+    if (periodField) reportFilters.period = periodField.value || "all";
     if (breakdownField) reportFilters.breakdown = breakdownField.value || "date";
     const monthControl = panel?.querySelector("[data-report-month-control]");
     const yearControl = panel?.querySelector("[data-report-year-control]");
     if (monthControl) monthControl.hidden = reportFilters.period !== "month";
     if (yearControl) yearControl.hidden = reportFilters.period !== "year";
-    const selectedValue = reportFilters.period === "year" ? yearField?.value : monthField?.value;
-    reportFilters.value = selectedValue || (reportFilters.period === "year"
-      ? reportFilters.currentYear || ""
-      : reportFilters.currentMonth || "");
+    panel?.querySelectorAll("[data-report-custom-control]").forEach(control => { control.hidden = reportFilters.period !== "custom"; });
+    if (reportFilters.period === "custom") {
+      reportFilters.from = fromField?.value || "";
+      reportFilters.to = toField?.value || "";
+    }
     const sequence = ++reportRequestSequence;
+    const rangeHint = panel?.querySelector("[data-report-range-hint]");
+    const incompleteRange = reportFilters.period === "custom" && (!reportFilters.from || !reportFilters.to || reportFilters.from > reportFilters.to);
+    if (rangeHint) {
+      rangeHint.hidden = !incompleteRange;
+      rangeHint.textContent = incompleteRange ? "Choose a valid From and To date to update the report." : "";
+    }
+    if (incompleteRange) return;
+    reportFilters.value = reportFilters.period === "year" ? yearField?.value || reportFilters.currentYear || ""
+      : reportFilters.period === "month" ? monthField?.value || reportFilters.currentMonth || "" : "";
     const query = new URLSearchParams({
       period: reportFilters.period,
       value: reportFilters.value,
       breakdown: reportFilters.breakdown
     });
+    if (reportFilters.period === "custom") {
+      query.set("from", reportFilters.from);
+      query.set("to", reportFilters.to);
+    }
     try {
       const data = await api.request("/api/reports?" + query.toString());
       if (sequence !== reportRequestSequence) return;
@@ -572,7 +595,9 @@
         breakdown: data.breakdown,
         yearOptions: data.yearOptions || [],
         currentMonth: data.currentMonth || "",
-        currentYear: data.currentYear || ""
+        currentYear: data.currentYear || "",
+        from: reportFilters.from || "",
+        to: reportFilters.to || ""
       };
       const currentPanel = root.querySelector("#reports");
       if (currentPanel) currentPanel.innerHTML = reportsPanelMarkup(data);
@@ -2242,7 +2267,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     const rangeControls = '<div class="dashboard-period-controls"><div class="order-filters" role="group" aria-label="Dashboard sales period">' + periods + '</div></div>';
     const cards = [
       statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
-      statCard("GROSS PROFIT", money(metrics.grossProfit), "Selling price less item cost", "↗"),
+      statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
+        metrics.estimatedSales ? "Includes estimated costs for historical sales" : "Selling price less item cost", "↗"),
       statCard("TRANSACTIONS", Number(metrics.transactions) || 0, "Completed sales in this period", "▤"),
       statCard("AVERAGE SALE", money(metrics.averageSale), "Revenue divided by transactions", "₱"),
       statCard("ITEMS SOLD", Number(metrics.itemsSold) || 0, "Units in completed sales", "⬡"),
@@ -3081,7 +3107,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day") {
     if (event.target.closest("#inventory")) applyInventoryFilters();
     if (event.target.closest("#customers")) applyWorkspaceFilters();
     if (event.target.closest("#sales")) applySalesFilters();
-    if (event.target.matches('[name="reportPeriod"],[name="reportMonth"],[name="reportYear"],[name="reportBreakdown"]')) void loadOwnerReport();
+    if (event.target.matches('[name="reportPeriod"],[name="reportMonth"],[name="reportYear"],[name="reportFrom"],[name="reportTo"],[name="reportBreakdown"]')) void loadOwnerReport();
     const saleForm = event.target.closest('[data-workspace-form="walk-in-sale"]');
     if (saleForm) updateWalkInSaleTotals(saleForm);
     const suspensionType = event.target.closest('[name="suspensionType"]');
