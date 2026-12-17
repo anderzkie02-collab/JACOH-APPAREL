@@ -2405,6 +2405,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
       ${salesPanel(data)}
              <section class="dashboard-panel table-panel" id="orders">
        <div class="panel-heading panel-heading-table"><div><div class="eyebrow">PORTAL / ORDER RECORDS</div><h2>ORDERS & SALES RECORDS</h2></div></div>
+       <details class="order-list-disclosure" data-order-list-disclosure>
+       <summary>Order list <span>${new Intl.NumberFormat("en-PH").format(data.orders.length)} records</span></summary>
        <div class="product-catalog-filters">
          <label class="workspace-form-field"><span>SEARCH ID OR CUSTOMER</span><input type="search" name="orderSearch" placeholder="Order or sale ID, customer" aria-label="Search order or sale ID or customer" /></label>
          ${selectField("orderStatusFilter", "STATUS", data.orderStatusFilters || [], "all", false)}
@@ -2416,6 +2418,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
        <div class="table-scroll"><table><thead><tr><th>ORDER / SALE ID</th><th>CUSTOMER</th><th>CHANNEL</th><th>DATE</th><th>COURIER</th><th>TRACKING NUMBER</th><th>PAYMENT METHOD</th><th>STATUS</th><th>TOTAL</th><th>ACTIONS</th></tr></thead><tbody data-order-record-rows>${orderRows(data.orders.slice(0, data.historyPageSize))}</tbody></table></div>
        <div data-order-history-pagination>${historyPagination("orders", 1, data.orders.length, data.historyPageSize)}</div>
        <div class="panel-footnote">Online orders and in-store transactions are shown in one date-sorted history.</div>
+       </details>
        ${isOwner ? refundRequestsMarkup(data.refundRequests) : ""}</section>
       ${productCatalogPanel(data)}${inventoryPanel(data)}
       ${isOwner ? `${customersPanel(data.customerDirectory || [], data.customerFilterOptions || {})}${inquiryPanel(data.inquiries || [], data.reviews || [], data.feedbackTabs || [])}` : ""}${ownerModules}${isOwner ? storeSettingsPanel(data.storeSettings, data.dailySalesSyncStatus) : ""}${placeholderPanels(data.access)}${profilePanel(data.access.profile, data.access.passwordPolicy)}
@@ -2550,6 +2553,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
       // Navigation and view state may change while the data request is in flight.
       const currentPanel = (navigationVersion === workspaceNavigationSequence && selectedPanel) || root.dataset.activeWorkspacePanel || "overview";
       const state = {
+        orderListOpen: root.querySelector("[data-order-list-disclosure]")?.open || false,
         globalSearch: root.querySelector("[data-global-search]")?.value || "",
         notificationsOpen: root.querySelector("#dashboard-notifications")?.hidden === false,
         productFilters: Object.fromEntries(["productSearch","productCategory","productStatus","productSort"].map(name => [name, root.querySelector('#product-catalog [name="' + name + '"]')?.value || ""])),
@@ -2580,6 +2584,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
       if (data.ownerDashboard?.selectedPeriod) dashboardPeriod = data.ownerDashboard.selectedPeriod;
       root.dataset.olapCubeInitialized = "false";
       root.innerHTML = dashboard(data);
+      const orderList = root.querySelector("[data-order-list-disclosure]");
+      if (orderList) orderList.open = state.orderListOpen;
       if (state.notificationsOpen) {
         const notificationPanel = root.querySelector("#dashboard-notifications");
         const notificationButton = root.querySelector('[data-action="toggle-notifications"]');
