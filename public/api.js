@@ -17,7 +17,7 @@
   async function request(url, options = {}, retry = true) {
     const method = (options.method || "GET").toUpperCase();
     const headers = new Headers(options.headers || {});
-    if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     if (!new Set(["GET", "HEAD", "OPTIONS"]).has(method)) headers.set("X-CSRF-Token", await getCsrf());
     const response = await fetch(url, { ...options, method, headers, credentials: "same-origin", cache: "no-store" });
     let data = {};

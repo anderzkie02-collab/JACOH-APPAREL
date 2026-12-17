@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const refunds = require("../db/refunds");
 const { JACOH_ORGANIZATION_ID } = require("../src/organization");
+const photo = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(20)]);
+const evidence = { category: "size_fit", description: "Wrong size", photo };
 
 function fakePool(handler) {
   const calls = [];
@@ -23,18 +25,26 @@ test("reason validation rejects empty or excessive text", () => {
 
 test("request checks ownership and organization, then records the server amount", async () => {
   const pool = fakePool(sql => sql.includes("FOR UPDATE OF o") ? [[{ id: "JH-1", total: 1200, eligible: true }]] : sql.startsWith("SELECT id") ? [[]] : [{ affectedRows: 1 }]);
-  await refunds.requestRefund(pool, 5, "JH-1", "Wrong size");
+  await refunds.requestRefund(pool, 5, "JH-1", evidence);
   const insert = pool.calls.find(([sql]) => sql.startsWith("INSERT"));
-  assert.deepEqual(insert[1], [JACOH_ORGANIZATION_ID, "JH-1", 5, "Wrong size", 1200]);
+  assert.deepEqual(insert[1], [JACOH_ORGANIZATION_ID, "JH-1", 5, "Wrong size", 1200, "size_fit", "image/png", photo]);
   assert.ok(pool.calls.some(([sql, params]) => sql.includes("c.user_id=?") && params.includes(JACOH_ORGANIZATION_ID)));
   assert.ok(pool.calls.some(([sql]) => sql === "COMMIT"));
 });
 
 test("ineligible requests roll back", async () => {
   const pool = fakePool(() => [[]]);
-  await assert.rejects(refunds.requestRefund(pool, 5, "JH-1", "Wrong size"), /not eligible/);
+  await assert.rejects(refunds.requestRefund(pool, 5, "JH-1", evidence), /not eligible/);
   assert.ok(pool.calls.some(([sql]) => sql === "ROLLBACK"));
   assert.ok(!pool.calls.some(([sql]) => sql.startsWith("INSERT")));
+});
+
+test("new requests require a valid category, description and product photo", () => {
+  assert.throws(() => refunds.validateEvidence({ ...evidence, category: "unknown" }), /category/);
+  assert.throws(() => refunds.validateEvidence({ ...evidence, description: "" }), /reason/);
+  assert.throws(() => refunds.validateEvidence({ ...evidence, photo: Buffer.from("not an image") }), /photo/);
+  assert.throws(() => refunds.validateEvidence({ ...evidence, photo: Buffer.alloc(refunds.MAX_PHOTO_BYTES + 1) }), /photo/);
+  assert.equal(refunds.validateEvidence(evidence).mime, "image/png");
 });
 
 test("only owners can approve and approval never writes inventory", async () => {

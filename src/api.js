@@ -7,6 +7,8 @@ const {
 } = require("./security");
 const paymongo = require("./paymongo");
 const refunds = require("../db/refunds");
+const { imageKind } = require("./image-kind");
+const { readRefundEvidence } = require("./refund-upload");
 const productData = require("../db/products");
 const fifo = require("../db/fifo");
 const customerDirectoryData = require("../db/customer-directory");
@@ -194,12 +196,6 @@ function publicName(fullName) {
   return parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.` : parts[0];
 }
 
-function imageKind(buffer) {
-  if (buffer.length > 12 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "image/jpeg";
-  if (buffer.length > 12 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (buffer.length > 12 && buffer.subarray(0, 4).toString("latin1") === "RIFF" && buffer.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
-  return null;
-}
 
 function productInput(body, stockDefault) {
   const name = text(body.name, 160, "Product name");
@@ -1544,8 +1540,8 @@ async function dispatchApi(request, response, url, pool) {
     }
     const refundRequestRoute = route.match(/^\/api\/customer\/orders\/([A-Z0-9-]+)\/refund$/i);
     if (method === "POST" && refundRequestRoute) {
-      const body = await readJson(request);
-      await refunds.requestRefund(pool, customer.id, refundRequestRoute[1], body.reason);
+      const evidence = await readRefundEvidence(request);
+      await refunds.requestRefund(pool, customer.id, refundRequestRoute[1], evidence);
       return json(response, 201, { ok: true });
     }
     if (method === "GET" && route === "/api/customer/orders") {
@@ -1554,7 +1550,7 @@ async function dispatchApi(request, response, url, pool) {
       const refundByOrder = new Map(refundRows.map(row => [row.orderId, row]));
       const settings = await readStoreSettings(pool);
       const [items] = await pool.execute("SELECT oi.order_id orderId,oi.product_id productId,oi.item_name itemName,oi.unit_price unitPrice,oi.quantity,oi.selected_size selectedSize,oi.selected_color selectedColor,p.image,r.rating reviewRating,r.comment reviewComment FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers c ON c.id=o.customer_id LEFT JOIN products p ON p.id=oi.product_id LEFT JOIN product_review_entries r ON r.product_id=oi.product_id AND r.user_id=c.user_id AND r.order_id=oi.order_id WHERE c.user_id=? ORDER BY oi.id", [customer.id]);
-      return json(response, 200, { logisticsOptions: checkoutCourierOptions(settings), orders: orders.map((order) => ({ ...order,
+      return json(response, 200, { refundCategories: refunds.REFUND_CATEGORIES, refundMaxPhotoBytes: refunds.MAX_PHOTO_BYTES, logisticsOptions: checkoutCourierOptions(settings), orders: orders.map((order) => ({ ...order,
         refund: refundByOrder.get(order.id) || null,
         paymentTestMode: order.paymentMethod === "paymongo" && order.id.startsWith("JH-TEST-"),
         logisticsName: order.courierName || logisticsName(order.logisticsProvider),
@@ -1631,6 +1627,14 @@ async function dispatchApi(request, response, url, pool) {
   if (!user) return true;
   if (!canCallAdminApi(user, method, route)) return fail(response, 403, "Access denied", "access_denied");
   if (method === "GET" && route === "/api/admin/access") return json(response, 200, { access: workspaceAccess(user) });
+  const refundPhotoRoute = route.match(/^\/api\/admin\/refunds\/(\d+)\/photo$/);
+  if (method === "GET" && refundPhotoRoute) {
+    if (roleOf(user) !== "owner") return fail(response, 403, "Owner access is required.", "forbidden");
+    const photo = await refunds.refundPhoto(pool, refundPhotoRoute[1]);
+    if (!photo) return fail(response, 404, "Product photo not found.", "photo_not_found");
+    response.writeHead(200, { "Content-Type": photo.mime, "Content-Length": photo.data.length, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" });
+    response.end(photo.data); return true;
+  }
   const refundDecisionRoute = route.match(/^\/api\/admin\/refunds\/(\d+)\/(decision|payout)$/);
   if (method === "POST" && refundDecisionRoute) {
     if (roleOf(user) !== "owner") return fail(response, 403, "Owner access is required.", "forbidden");

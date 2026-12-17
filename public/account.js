@@ -22,6 +22,11 @@
       <div class="customer-account-actions"><a class="customer-back-link" href="/">SHOP ↗</a>${window.JacohCustomer.menu()}<span>${esc(ui.user?.name || "")}</span><button type="button" data-signout>SIGN OUT</button></div></header>${body}</div>`;
   }
 
+  function refundForm(order) {
+    const options = (ui.refundCategories || []).map(item => `<option value="${esc(item.value)}">${esc(item.label)}</option>`).join("");
+    const limit = Math.round((ui.refundMaxPhotoBytes || 0) / 1024 / 1024);
+    return `<form class="acct-review-form" data-refund-form="${esc(order.id)}"><label class="acct-field"><span>REFUND CATEGORY</span><select name="category" required><option value="" selected disabled>Choose a category</option>${options}</select></label><label class="acct-field"><span>DESCRIPTION</span><textarea name="description" required minlength="5" maxlength="1000" rows="3" placeholder="Describe the issue with the product"></textarea></label><label class="acct-field"><span>PRODUCT PHOTO</span><input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required /><small>JPG, PNG or WebP, up to ${limit} MB.</small></label><small>Request the full order amount of ${money(order.total)} within 7 days of delivery.</small><div class="acct-form-actions"><button type="submit" class="acct-primary">SUBMIT REQUEST</button><button type="button" data-close-refund>CANCEL</button></div></form>`;
+  }
   function orderCard(order) {
     const cancelled = order.status === "cancelled";
     const pendingPayment = order.paymentMethod === "paymongo" && order.paymentStatus === "pending";
@@ -63,7 +68,7 @@
     const refund = order.refund;
     const refundBox = refund?.status
       ? `<div class="acct-actions"><strong>REFUND ${esc(refund.status.toUpperCase())}</strong><small>${refund.status === "approved" ? (refund.payoutConfirmedAt ? "Payout confirmed." : "Awaiting payout confirmation.") : refund.status === "pending" ? "The store is reviewing your request." : "Your request was declined."}</small>${refund.decisionNote ? `<small>${esc(refund.decisionNote)}</small>` : ""}</div>`
-      : refund?.canRequest ? `<div class="acct-actions"><button type="button" class="acct-primary" data-open-refund="${esc(order.id)}">REQUEST REFUND</button>${ui.openRefund === order.id ? `<form class="acct-review-form" data-refund-form="${esc(order.id)}"><label class="acct-field"><span>REASON FOR REFUND</span><textarea name="reason" required minlength="5" maxlength="1000" rows="3"></textarea></label><small>Request the full order amount of ${money(order.total)} within 7 days of delivery.</small><div class="acct-form-actions"><button type="submit" class="acct-primary">SUBMIT REQUEST</button><button type="button" data-close-refund>CANCEL</button></div></form>` : ""}</div>` : "";
+      : refund?.canRequest ? `<div class="acct-actions"><button type="button" class="acct-primary" data-open-refund="${esc(order.id)}">REQUEST REFUND</button>${ui.openRefund === order.id ? refundForm(order) : ""}</div>` : "";
     return `<article class="acct-order"><header><div><span class="eyebrow">ORDER ${esc(order.id)}</span><small>PLACED ${when(order.createdAt)} · ${paymentLabel}</small></div><strong>${money(order.total)}</strong></header>${tracker}${payNow}${courier}<div class="acct-items">${items}</div>${cancelBox}${refundBox}<footer><span>SUBTOTAL ${money(order.subtotal)}</span><span>DELIVERY ${money(order.deliveryFee)}</span><span>UPDATED ${when(order.updatedAt)}</span></footer></article>`;
   }
 
@@ -100,6 +105,7 @@
   async function loadOrders() {
     const result = await api.request("/api/customer/orders");
     ui.orders = result.orders || []; ui.logistics = result.logisticsOptions || [];
+    ui.refundCategories = result.refundCategories || []; ui.refundMaxPhotoBytes = result.refundMaxPhotoBytes || 0;
   }
   async function loadProfile() { ui.profile = (await api.request("/api/customer/profile")).profile; }
 
@@ -156,6 +162,7 @@
   });
 
   page.addEventListener("change", async (event) => {
+    if (event.target.matches('[name="photo"]')) { event.target.setCustomValidity(""); return; }
     const select = event.target.closest("[data-courier-select]");
     if (!select || !select.value) return;
     select.disabled = true;
@@ -170,7 +177,12 @@
     const form = event.target; const submit = form.querySelector("[type=submit]"); submit.disabled = true;
     try {
       if (form.hasAttribute("data-refund-form")) {
-        await api.request(`/api/customer/orders/${encodeURIComponent(form.dataset.refundForm)}/refund`, { method: "POST", body: JSON.stringify({ reason: form.elements.reason.value }) });
+        const photo = form.elements.photo; const file = photo.files[0];
+        if (!file || file.size > ui.refundMaxPhotoBytes || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+          photo.setCustomValidity("Choose a JPG, PNG or WebP photo within the size limit.");
+          photo.reportValidity(); submit.disabled = false; return;
+        }
+        await api.request(`/api/customer/orders/${encodeURIComponent(form.dataset.refundForm)}/refund`, { method: "POST", body: new FormData(form) });
         ui.openRefund = null; await loadOrders(); notify("Refund request submitted for review.", "ok"); return;
       }
       if (form.hasAttribute("data-review-form")) {
