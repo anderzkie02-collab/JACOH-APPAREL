@@ -461,8 +461,7 @@
       statCard("SALES REVENUE", money(metrics.revenue), "Completed online and walk-in sales", "₱") +
       statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
         "Completed sales excluding approved refunds", "↗") +
-      (metrics.refundAmount > 0 ? statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱") +
-        statCard("NET PROFIT", money(metrics.netProfit), "Fully refunded orders contribute zero", "↗") : "") +
+      (metrics.refundAmount > 0 ? statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱") : "") +
       statCard("COMPLETED SALES", Number(metrics.completedSales) || 0, "Delivered orders and walk-in sales", "▤") +
       statCard("UNITS SOLD", Number(metrics.unitsSold) || 0, "Units in completed sales", "⬡") +
       '</div>';
@@ -677,7 +676,6 @@
       ' · ' + esc(data.breakdownLabel) + '</p><div class="metrics"><div class="metric">Sales revenue<strong>' + esc(money(summary.revenue)) +
       '</strong></div><div class="metric">Gross profit<strong>' + esc(money(summary.grossProfit)) +
       '</strong></div><div class="metric">Refund Amount<strong>' + esc(money(summary.refundAmount)) +
-      '</strong></div><div class="metric">Net profit<strong>' + esc(money(summary.netProfit)) +
       '</strong></div><div class="metric">Completed sales<strong>' + esc(Number(summary.completedSales) || 0) +
       '</strong></div><div class="metric">Units sold<strong>' + esc(Number(summary.unitsSold) || 0) +
       '</strong></div></div><h2>Sales breakdown</h2><table><thead><tr><th>Group</th><th>Units sold</th><th>Revenue</th><th>Gross profit</th></tr></thead><tbody>' +
@@ -2292,8 +2290,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
       statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
       statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
         "Completed sales excluding approved refunds", "↗"),
-      ...(metrics.refundAmount > 0 ? [statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱"),
-        statCard("NET PROFIT", money(metrics.netProfit), "Fully refunded orders contribute zero", "↗")] : []),
+      ...(metrics.refundAmount > 0 ? [statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱")] : []),
       statCard("TRANSACTIONS", Number(metrics.transactions) || 0, "Completed sales in this period", "▤"),
       statCard("AVERAGE SALE", money(metrics.averageSale), "Revenue divided by transactions", "₱"),
       statCard("ITEMS SOLD", Number(metrics.itemsSold) || 0, "Units in completed sales", "⬡"),

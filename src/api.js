@@ -458,7 +458,7 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
     breakdownOptions: REPORT_BREAKDOWNS,
     metrics: {
       revenue: Number(summary.revenue || 0), grossProfit: Number(summary.gross_profit || 0),
-      refundAmount: Number(summary.refund_amount || 0), netProfit: Number(summary.gross_profit || 0),
+      refundAmount: Number(summary.refund_amount || 0),
       completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0),
       estimatedSales: Number(summary.estimated_sales || 0)
     },
@@ -546,13 +546,13 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const summary = summaryRows[0] || {};
   const todaySummary = todayRows[0] || {};
   const selectedMetrics = {
-    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),refundAmount:Number(summary.refund_amount || 0),netProfit:Number(summary.gross_profit || 0),estimatedSales:Number(summary.estimated_sales || 0),
+    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),refundAmount:Number(summary.refund_amount || 0),estimatedSales:Number(summary.estimated_sales || 0),
     transactions:Number(summary.transactions || 0),
     averageSale:Number(summary.transactions) ? Number(summary.revenue) / Number(summary.transactions) : 0,
     itemsSold:Number(summary.items_sold || 0)
   };
   const todayMetrics = {
-    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),refundAmount:Number(todaySummary.refund_amount || 0),netProfit:Number(todaySummary.gross_profit || 0),estimatedSales:Number(todaySummary.estimated_sales || 0),
+    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),refundAmount:Number(todaySummary.refund_amount || 0),estimatedSales:Number(todaySummary.estimated_sales || 0),
     transactions:Number(todaySummary.transactions || 0),
     averageSale:Number(todaySummary.transactions) ? Number(todaySummary.revenue) / Number(todaySummary.transactions) : 0,
     itemsSold:Number(todaySummary.items_sold || 0)
