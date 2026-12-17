@@ -1287,6 +1287,10 @@
     const max = Math.max(1, ...days.map((item) => item.amount));
     return `<div class="sales-chart" role="img" aria-label="Daily revenue for the last seven days">${days.map((item) => `<div class="chart-column" title="${esc(item.key)} · ${money(item.amount)}"><span style="height:${Math.max(2, item.amount / max * 100)}%"></span><small>${item.label}</small></div>`).join("")}</div>`;
   }
+  function refundRequestsMarkup(requests = []) {
+    const rows = requests.map(r => `<tr><td>${esc(r.orderId)}</td><td>${esc(r.customerName)}</td><td>${esc(r.reason)}</td><td>${money(r.amount)}</td><td>${esc(r.status)}${r.payoutConfirmedAt ? " · payout confirmed" : ""}</td><td>${r.status === "pending" ? `<button class="table-action" data-action="review-refund" data-id="${esc(r.id)}" data-decision="approved">APPROVE</button> <button class="table-action" data-action="review-refund" data-id="${esc(r.id)}" data-decision="rejected">REJECT</button>` : r.status === "approved" && !r.payoutConfirmedAt ? `<button class="table-action" data-action="confirm-refund-payout" data-id="${esc(r.id)}">CONFIRM PAYOUT</button>` : "—"}</td></tr>`).join("");
+    return `<section class="dashboard-panel table-panel"><div class="panel-heading"><div><div class="eyebrow">CUSTOMER REQUESTS</div><h2>Refund requests</h2></div></div><p class="panel-footnote">Approval deducts the full order from net sales. Stock stays unchanged. Arrange the payout separately, then confirm its reference.</p><div class="table-scroll"><table><thead><tr><th>ORDER</th><th>CUSTOMER</th><th>REASON</th><th>AMOUNT</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No refund requests yet.</td></tr>'}</tbody></table></div></section>`;
+  }
   function orderRows(orders) {
     if (!orders.length) return '<tr><td colspan="' + Number(dashboardData.orderColumnCount) + '" class="empty-table">No order and sales records match these filters.</td></tr>';
     return orders.map((order) => {
@@ -2175,7 +2179,6 @@
       </form></div>
       <div data-settings-section="receipt" hidden><form data-settings-form="receipt" class="auth-form">
         ${settingsFields("LOW-STOCK THRESHOLD",["lowStockThreshold",receipt.lowStockThreshold],"type=\"number\" min=\"0\" step=\"1\" required")}
-        ${settingsFields("FREE SHIPPING MINIMUM (₱)",["freeShippingMinimum",receipt.freeShippingMinimum],"type=\"number\" min=\"0\" step=\"0.01\" required")}
         ${settingsFields("CURRENCY",["currency",receipt.currency],"readonly required")}
         ${settingsFields("RECEIPT HEADER",["header",receipt.header],"required maxlength=\"250\"")}
         ${settingsFields("RECEIPT FOOTER",["footer",receipt.footer],"required maxlength=\"500\"")}
@@ -2394,7 +2397,8 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
        </div>
        <div class="table-scroll"><table><thead><tr><th>ORDER / SALE ID</th><th>CUSTOMER</th><th>CHANNEL</th><th>DATE</th><th>COURIER</th><th>TRACKING NUMBER</th><th>PAYMENT METHOD</th><th>STATUS</th><th>TOTAL</th><th>ACTIONS</th></tr></thead><tbody data-order-record-rows>${orderRows(data.orders.slice(0, data.historyPageSize))}</tbody></table></div>
        <div data-order-history-pagination>${historyPagination("orders", 1, data.orders.length, data.historyPageSize)}</div>
-       <div class="panel-footnote">Online orders and in-store transactions are shown in one date-sorted history.</div></section>
+       <div class="panel-footnote">Online orders and in-store transactions are shown in one date-sorted history.</div>
+       ${isOwner ? refundRequestsMarkup(data.refundRequests) : ""}</section>
       ${productCatalogPanel(data)}${inventoryPanel(data)}
       ${isOwner ? `${customersPanel(data.customerDirectory || [], data.customerFilterOptions || {})}${inquiryPanel(data.inquiries || [], data.reviews || [], data.feedbackTabs || [])}` : ""}${ownerModules}${isOwner ? storeSettingsPanel(data.storeSettings, data.dailySalesSyncStatus) : ""}${placeholderPanels(data.access)}${profilePanel(data.access.profile, data.access.passwordPolicy)}
       <footer class="workspace-footer"><span>JACOH / OPERATIONS</span><span>LIVE DATABASE · ${esc(data.user.accountType.toUpperCase())} ACCOUNT</span><a href="/">BACK TO SHOP ↑</a></footer></main></div></div>`;
@@ -2676,7 +2680,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
       if (section === "delivery") settings.couriers = [...settingsForm.querySelectorAll("[data-courier-row]")].map(row => ({
         name: row.querySelector('[name="name"]').value, shippingFee: Number(row.querySelector('[name="shippingFee"]').value), estimatedDays: Number(row.querySelector('[name="estimatedDays"]').value)
       }));
-      if (section === "receipt") settings.receipt = { ...values, lowStockThreshold: Number(values.lowStockThreshold), freeShippingMinimum: Number(values.freeShippingMinimum) };
+      if (section === "receipt") settings.receipt = { ...settings.receipt, ...values, lowStockThreshold: Number(values.lowStockThreshold) };
       const button = settingsForm.querySelector('[type="submit"]'); button.disabled = true;
       try {
         const result = await api.request("/api/admin/store-settings", { method: "PUT", body: JSON.stringify(settings) });
@@ -2903,6 +2907,21 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
     const action = button.dataset.action;
     if (dashboardData && !dashboardData.access.actions.includes(action)) { selectWorkspacePanel("overview", true); notify("Access denied", "workspace-message"); return; }
     try {
+      if (action === "review-refund") {
+        const decision = button.dataset.decision;
+        const note = window.prompt(`${decision === "approved" ? "Approve" : "Reject"} this refund? Add an optional note.`, "");
+        if (note === null) return;
+        button.disabled = true;
+        await api.request(`/api/admin/refunds/${encodeURIComponent(button.dataset.id)}/decision`, { method: "POST", body: JSON.stringify({ decision, note }) });
+        await refreshDashboard("Refund request reviewed.", "orders"); return;
+      }
+      if (action === "confirm-refund-payout") {
+        const reference = window.prompt("Enter the reference after the customer has been paid:");
+        if (!reference) return;
+        button.disabled = true;
+        await api.request(`/api/admin/refunds/${encodeURIComponent(button.dataset.id)}/payout`, { method: "POST", body: JSON.stringify({ reference }) });
+        await refreshDashboard("Refund payout confirmed.", "orders"); return;
+      }
       if (action === "run-daily-sales-sync") {
         if (dashboardData?.access.role !== "owner") { notify("Access denied", "workspace-message"); return; }
         button.disabled = true;

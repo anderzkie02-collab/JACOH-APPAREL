@@ -13,7 +13,12 @@ async function sendDailySalesSummary(pool, { organizationId = ORGANIZATION_ID, s
     "SELECT public.send_daily_sales_summary(?::smallint,?::date,?) AS result",
     [organizationId, summaryDate, trigger]
   );
-  return parseJson(rows[0]?.result) || { status: "failed", error: "The daily sales summary could not be read." };
+  const result = parseJson(rows[0]?.result) || { status: "failed", error: "The daily sales summary could not be read." };
+  if (Number(organizationId) === 1 && ["success", "skipped"].includes(result.status) && result.summaryDate) {
+    const [net] = await pool.execute("SELECT public.jacoh_refresh_net_daily_summary(?::date) result", [result.summaryDate]);
+    return { ...result, ...(parseJson(net[0]?.result) || {}) };
+  }
+  return result;
 }
 
 async function latestSyncStatus(pool, organizationId = ORGANIZATION_ID) {

@@ -1,8 +1,19 @@
 "use strict";
 
 const config = require("../olap/olap.config.json");
+const { JACOH_ORGANIZATION_ID } = require("./organization");
 
-const FACT_CTE = "WITH olap_fact AS (" + config.fact.sourceSql + ")";
+// Keep the original fact source and apply approved full-order refunds to net measures.
+const FACT_CTE = `WITH olap_base AS (${config.fact.sourceSql}), olap_fact AS (
+  SELECT b.transaction_id,b.channel,b.created_at,b.status_key,b.payment_status_key,b.payment_method,
+    b.courier,b.customer_id,b.customer,b.city,b.staff,b.product_id,b.category,b.product_name,b.size,b.color,
+    CASE WHEN r.id IS NULL THEN b.units_sold ELSE 0::bigint END units_sold,
+    CASE WHEN r.id IS NULL THEN b.order_value ELSE 0::numeric END order_value
+  FROM olap_base b LEFT JOIN public.jacoh_refund_requests r
+    ON b.transaction_id='online:'||r.order_id AND r.organization_id='${JACOH_ORGANIZATION_ID}'::uuid AND r.status='approved'
+)`;
+config.measures.transactions.aggregate = "COUNT(DISTINCT f.transaction_id) FILTER (WHERE f.units_sold>0)";
+config.measures.customers.aggregate = "COUNT(DISTINCT f.customer_id) FILTER (WHERE f.customer_id <> 'not-recorded' AND f.units_sold>0)";
 const dateSql = config.fact.dateExpression;
 const dimensionIds = new Set(Object.keys(config.dimensions));
 const measureIds = new Set(Object.keys(config.measures));
@@ -203,7 +214,7 @@ async function metadata(pool, scope) {
   const clauses = ["1=1"];
   const yearLevel = getLevel("time", "year");
   const [yearRows] = await pool.execute(
-    FACT_CTE + " SELECT (" + yearLevel.keyExpression + ")::text AS year_key, COUNT(DISTINCT f.transaction_id)::int AS transactions, COUNT(*)::int AS fact_rows, COALESCE(SUM(f.units_sold),0)::bigint AS items_sold, COALESCE(SUM(f.order_value),0)::numeric AS order_value FROM olap_fact f WHERE " + clauses.join(" AND ") + " GROUP BY " + yearLevel.keyExpression + " ORDER BY MIN(" + dateSql + ")",
+    FACT_CTE + " SELECT (" + yearLevel.keyExpression + ")::text AS year_key, COUNT(DISTINCT f.transaction_id) FILTER (WHERE f.units_sold>0)::int AS transactions, COUNT(*)::int AS fact_rows, COALESCE(SUM(f.units_sold),0)::bigint AS items_sold, COALESCE(SUM(f.order_value),0)::numeric AS order_value FROM olap_fact f WHERE " + clauses.join(" AND ") + " GROUP BY " + yearLevel.keyExpression + " ORDER BY MIN(" + dateSql + ")",
     values
   );
   const dimensionList = Object.entries(config.dimensions);

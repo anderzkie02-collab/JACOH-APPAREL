@@ -61,7 +61,6 @@ let products = [
   }
 ];
 
-let FREE_DELIVERY = 3500;
 let DELIVERY_FEE = 120;
 const money = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 });
 const formatMoney = (amount) => money.format(amount).replace("PHP", "₱").replace(/\s/g, "");
@@ -665,16 +664,11 @@ function renderCart() {
   document.getElementById("cart-summary").hidden = count === 0;
   const checkoutButton = document.getElementById("checkout-button");
   if (checkoutButton) checkoutButton.innerHTML = !state.sessionChecked || isCustomer() ? "GO TO CHECKOUT <span>↗</span>" : state.user ? "CUSTOMER ACCOUNT REQUIRED <span>↗</span>" : "SIGN IN TO CHECK OUT <span>↗</span>";
-  document.getElementById("cart-delivery").textContent = sum >= FREE_DELIVERY ? "FREE" : "Calculated at checkout";
+  document.getElementById("cart-delivery").textContent = "Calculated at checkout";
   const fineprint = document.getElementById("cart-fineprint");
   if (fineprint) fineprint.textContent = isCustomer()
     ? (state.cartSyncStatus === "offline" ? "Your bag is saved on this device. Account sync will retry." : state.cartSyncStatus === "syncing" ? "Syncing your bag with your customer account…" : "Saved to your customer account and available across devices.")
     : "Taxes and delivery details confirmed at checkout.";
-  const remaining = Math.max(0, FREE_DELIVERY - sum);
-  const progress = Math.min(100, (sum / FREE_DELIVERY) * 100);
-  document.getElementById("shipping-progress").innerHTML = sum >= FREE_DELIVERY
-    ? `<p><strong>YOU'RE ON THE LIST.</strong> Free Talisay City delivery unlocked.</p><div class="progress-track"><i style="width:100%"></i></div>`
-    : `<p>ADD <strong>${formatMoney(remaining)}</strong> FOR FREE TALISAY CITY DELIVERY</p><div class="progress-track"><i style="width:${progress}%"></i></div>`;
 }
 
 function openCart() {
@@ -798,7 +792,7 @@ function renderCheckout() {
     return `<div class="checkout-line"><div class="checkout-thumb"><img class="variant-product-image" data-fallback-src="${escapeHTML(product.image || "")}" src="${escapeHTML(imageForColor(product, item.color))}" alt="${escapeHTML(product.name)} — ${escapeHTML(item.color)}" /><span>${item.quantity}</span></div><div><strong>${escapeHTML(product.name)}</strong><small>${escapeHTML(item.color)} / ${escapeHTML(item.size)}</small></div><b>${formatMoney(product.price * item.quantity)}</b></div>`;
   }).join("");
   const sum = subtotal();
-  const delivery = sum >= FREE_DELIVERY ? 0 : selectedDeliveryFee();
+  const delivery = selectedDeliveryFee();
   document.getElementById("checkout-count").textContent = String(cartCount()).padStart(2, "0");
   document.getElementById("checkout-subtotal").textContent = formatMoney(sum);
   document.getElementById("checkout-delivery").textContent = delivery === 0 ? "FREE" : formatMoney(delivery);
@@ -1015,8 +1009,7 @@ async function loadOnlinePaymentOptions() {
       const deliveryCopy = fee === 0 ? "Free shipping" : `Shipping ${formatMoney(fee)}`;
       return `<label class="payment-choice"><input type="radio" name="logistics" value="${escapeHTML(courier.id)}" data-shipping-fee="${fee}" ${index === 0 ? "checked" : ""} /><span class="radio-dot"></span><span><strong>${escapeHTML(courier.name)}</strong><small>${escapeHTML(deliveryCopy + " · Estimated " + days + (days === 1 ? " day" : " days"))}</small></span></label>`;
     }).join("");
-    FREE_DELIVERY = Math.max(0, Number(options.freeDeliveryMinimum ?? FREE_DELIVERY));
-    DELIVERY_FEE = Math.max(0, Number(couriers[0]?.shippingFee ?? DELIVERY_FEE));
+      DELIVERY_FEE = Math.max(0, Number(couriers[0]?.shippingFee ?? DELIVERY_FEE));
     if (codChoice) codChoice.hidden = options.cashOnDeliveryEnabled !== true;
     const methods = options.enabled && Array.isArray(options.methods) ? options.methods : [];
     const descriptions = {
@@ -1049,10 +1042,6 @@ async function loadOnlinePaymentOptions() {
     }
     const submit = form?.querySelector('[type="submit"]');
     if (submit) submit.disabled = !couriers.length || !hasPayment;
-    const shippingFoot = document.getElementById("checkout-shipping-foot");
-    if (shippingFoot) shippingFoot.textContent = FREE_DELIVERY > 0
-      ? `FREE DELIVERY ON ORDERS OVER ${formatMoney(FREE_DELIVERY)}`
-      : "FREE DELIVERY ON ALL ORDERS";
     renderCart();
     return true;
   } catch {

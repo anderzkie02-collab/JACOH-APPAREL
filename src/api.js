@@ -6,6 +6,7 @@ const {
   currentUser, startSession, endSession, activity, requireUser, randomToken, digest, clearCookie, SESSION_COOKIE, expiryDate
 } = require("./security");
 const paymongo = require("./paymongo");
+const refunds = require("../db/refunds");
 const productData = require("../db/products");
 const fifo = require("../db/fifo");
 const customerDirectoryData = require("../db/customer-directory");
@@ -327,7 +328,7 @@ const REPORT_GROUP_EXPRESSIONS = {
   color: { key: "color", label: "color", group: "color" }
 };
 function completedSalesCteSql() {
-  return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,l.units_sold,l.revenue,l.gross_profit,l.uses_estimated_cost FROM public.jacoh_reporting_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
+  return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,l.units_sold,l.revenue,l.gross_profit,l.uses_estimated_cost FROM public.jacoh_net_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
     " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue," +
     " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,bool_or(uses_estimated_cost) uses_estimated_cost" +
     " FROM completed_sale_lines GROUP BY transaction_id,created_at,channel,payment_method,courier)";
@@ -397,7 +398,7 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
   const dateWhere = " WHERE (?::date IS NULL OR created_at>=(?::date::timestamp AT TIME ZONE 'Asia/Manila')) AND (?::date IS NULL OR created_at<((?::date+INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila'))";
   const dateParams = [from, from, to, to];
   const [summaryRows] = await pool.execute(
-    salesCte + " SELECT COUNT(transaction_id)::int completed_sales,COALESCE(SUM(revenue),0)::numeric revenue," +
+    salesCte + " SELECT COUNT(transaction_id) FILTER (WHERE units_sold>0)::int completed_sales,COALESCE(SUM(revenue),0)::numeric revenue," +
     "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales" + dateWhere,
     dateParams
@@ -492,7 +493,8 @@ async function dashboardDataVersion(pool) {
       "COALESCE((SELECT MAX(updated_at) FROM customer_account_suspensions),'epoch'::timestamptz)," +
       "COALESCE((SELECT MAX(updated_at) FROM users),'epoch'::timestamptz)," +
       "COALESCE((SELECT MAX(updated_at) FROM store_settings),'epoch'::timestamptz)," +
-      "COALESCE((SELECT MAX(created_at) FROM walk_in_sales),'epoch'::timestamptz)" +
+      "COALESCE((SELECT MAX(created_at) FROM walk_in_sales),'epoch'::timestamptz)," +
+      "COALESCE((SELECT greatest(MAX(requested_at),MAX(decided_at),MAX(payout_confirmed_at)) FROM jacoh_refund_requests WHERE organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid),'epoch'::timestamptz)" +
     ")::text AS version"
   );
   return String(row?.version || "[]");
@@ -514,10 +516,10 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const salesCte = completedSalesCteSql();
   const startTime = "(?::date::timestamp AT TIME ZONE 'Asia/Manila')";
   const endTime = "((?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
-  const summaryQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
+  const summaryQuery = salesCte + " SELECT COUNT(transaction_id) FILTER (WHERE units_sold>0) transactions,COALESCE(SUM(revenue),0) revenue," +
     "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
-  const todayQuery = salesCte + " SELECT COUNT(transaction_id) transactions,COALESCE(SUM(revenue),0) revenue," +
+  const todayQuery = salesCte + " SELECT COUNT(transaction_id) FILTER (WHERE units_sold>0) transactions,COALESCE(SUM(revenue),0) revenue," +
     "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const chartQuery = salesCte + ", calendar AS (SELECT generate_series(?::date,?::date,INTERVAL '1 day')::date sales_date) " +
@@ -814,6 +816,7 @@ async function dashboard(pool, user, transactionScope = "all", requestedPeriod =
     orderCourierOptions: [...new Set([...(storeSettings.couriers || []).map(courier => courier.name), ...orders.map(order => order.logisticsName).filter(Boolean)])].map(name => ({ value: name, label: name })),
     lowStockThreshold: storeSettings.receipt.lowStockThreshold,
     storeSettings: privateAccess ? storeSettings : undefined,
+    refundRequests: privateAccess ? await refunds.listRefunds(pool) : undefined,
     dailySalesSyncStatus,
     customers: customers.map((row) => ({ ...row, id: Number(row.id), orderCount: Number(row.orderCount), lifetimeSpend: Number(row.lifetimeSpend) })),
     customerDirectory: customerDirectoryResult.customers, customerFilterOptions: customerDirectoryResult.filterOptions,
@@ -1131,8 +1134,7 @@ async function dispatchApi(request, response, url, pool) {
       enabled: methods.length > 0, mode: configuration.mode, testMode: configuration.testMode,
       methods, labels: { ...configuration.labels, ...checkoutPaymentLabels, qrph: settings.payments?.qrph === true ? "QR Ph" : "Bank Transfer" },
       cashOnDeliveryEnabled: settings.payments?.cash_on_delivery === true,
-      logisticsOptions: checkoutCourierOptions(settings),
-      freeDeliveryMinimum: Number(settings.receipt?.freeShippingMinimum) || 0
+      logisticsOptions: checkoutCourierOptions(settings)
     });
   }
   if (method === "POST" && route === "/api/webhooks/paymongo") {
@@ -1428,8 +1430,7 @@ async function dispatchApi(request, response, url, pool) {
       if (new Set(checked.map((line) => Number(line.product.seller_id))).size > 1) {
         throw Object.assign(new Error("Please place separate orders for products assigned to different Sellers."), { statusCode: 400 });
       }
-      const freeShippingMinimum = Number(settings.receipt?.freeShippingMinimum) || 0;
-      const shipping = subtotal >= freeShippingMinimum ? 0 : Math.round(selectedCourier.shippingFee);
+      const shipping = Math.round(selectedCourier.shippingFee);
       const total = subtotal + shipping;
       await connection.execute(
         "INSERT INTO customers (user_id,email,full_name,phone,address,city,postal_code,address_details) VALUES (?,?,?,?,?,?,?,?::jsonb) ON CONFLICT (email) DO UPDATE SET user_id=COALESCE(EXCLUDED.user_id,customers.user_id),full_name=EXCLUDED.full_name,phone=EXCLUDED.phone,address=EXCLUDED.address,city=EXCLUDED.city,postal_code=EXCLUDED.postal_code,address_details=EXCLUDED.address_details",
@@ -1541,11 +1542,20 @@ async function dispatchApi(request, response, url, pool) {
       } finally { connection.release(); }
       return json(response, 200, { ok: true });
     }
+    const refundRequestRoute = route.match(/^\/api\/customer\/orders\/([A-Z0-9-]+)\/refund$/i);
+    if (method === "POST" && refundRequestRoute) {
+      const body = await readJson(request);
+      await refunds.requestRefund(pool, customer.id, refundRequestRoute[1], body.reason);
+      return json(response, 201, { ok: true });
+    }
     if (method === "GET" && route === "/api/customer/orders") {
       const [orders] = await pool.execute("SELECT o.id,o.status,o.payment_method paymentMethod,o.payment_status paymentStatus,CASE WHEN o.payment_status='pending' THEN o.payment_checkout_url ELSE NULL END paymentCheckoutUrl,o.logistics_provider logisticsProvider,o.courier_name courierName,o.subtotal,o.delivery_fee deliveryFee,o.total,o.created_at createdAt,o.updated_at updatedAt FROM orders o JOIN customers c ON c.id=o.customer_id WHERE c.user_id=? ORDER BY o.created_at DESC LIMIT 50", [customer.id]);
+      const refundRows = await refunds.customerRefunds(pool, customer.id);
+      const refundByOrder = new Map(refundRows.map(row => [row.orderId, row]));
       const settings = await readStoreSettings(pool);
       const [items] = await pool.execute("SELECT oi.order_id orderId,oi.product_id productId,oi.item_name itemName,oi.unit_price unitPrice,oi.quantity,oi.selected_size selectedSize,oi.selected_color selectedColor,p.image,r.rating reviewRating,r.comment reviewComment FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN customers c ON c.id=o.customer_id LEFT JOIN products p ON p.id=oi.product_id LEFT JOIN product_review_entries r ON r.product_id=oi.product_id AND r.user_id=c.user_id AND r.order_id=oi.order_id WHERE c.user_id=? ORDER BY oi.id", [customer.id]);
       return json(response, 200, { logisticsOptions: checkoutCourierOptions(settings), orders: orders.map((order) => ({ ...order,
+        refund: refundByOrder.get(order.id) || null,
         paymentTestMode: order.paymentMethod === "paymongo" && order.id.startsWith("JH-TEST-"),
         logisticsName: order.courierName || logisticsName(order.logisticsProvider),
         canChangeCourier: order.status === "to_pack",
@@ -1621,6 +1631,18 @@ async function dispatchApi(request, response, url, pool) {
   if (!user) return true;
   if (!canCallAdminApi(user, method, route)) return fail(response, 403, "Access denied", "access_denied");
   if (method === "GET" && route === "/api/admin/access") return json(response, 200, { access: workspaceAccess(user) });
+  const refundDecisionRoute = route.match(/^\/api\/admin\/refunds\/(\d+)\/(decision|payout)$/);
+  if (method === "POST" && refundDecisionRoute) {
+    if (roleOf(user) !== "owner") return fail(response, 403, "Owner access is required.", "forbidden");
+    const body = await readJson(request);
+    if (refundDecisionRoute[2] === "decision") {
+      await refunds.decideRefund(pool, user, refundDecisionRoute[1], body.decision, body.note);
+    } else {
+      await refunds.confirmPayout(pool, user, refundDecisionRoute[1], body.reference);
+    }
+    await activity(pool, user.id, "order.refund_reviewed", refundDecisionRoute[2] === "payout" ? "Payout confirmed" : String(body.decision));
+    return json(response, 200, { ok: true });
+  }
   if (method === "POST" && route === "/api/admin/stock-alerts/read") {
     await fifo.callFifo(pool, "SELECT public.jacoh_mark_stock_alerts_read(?) result", [user.id]);
     return json(response, 200, { ok: true });

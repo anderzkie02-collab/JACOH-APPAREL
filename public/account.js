@@ -60,7 +60,11 @@
     const cancelBox = order.canCancel
       ? `<div class="acct-actions"><button type="button" class="acct-cancel-btn${order.cancelPenalty ? " penalty" : ""}" data-cancel-order="${esc(order.id)}" data-penalty="${order.cancelPenalty ? "1" : "0"}">CANCEL ORDER</button>${order.cancelPenalty ? `<small>Your parcel is out for delivery. Cancelling now suspends your account for ${order.penaltyMonths || 3} months.</small>` : ""}</div>`
       : "";
-    return `<article class="acct-order"><header><div><span class="eyebrow">ORDER ${esc(order.id)}</span><small>PLACED ${when(order.createdAt)} · ${paymentLabel}</small></div><strong>${money(order.total)}</strong></header>${tracker}${payNow}${courier}<div class="acct-items">${items}</div>${cancelBox}<footer><span>SUBTOTAL ${money(order.subtotal)}</span><span>DELIVERY ${money(order.deliveryFee)}</span><span>UPDATED ${when(order.updatedAt)}</span></footer></article>`;
+    const refund = order.refund;
+    const refundBox = refund?.status
+      ? `<div class="acct-actions"><strong>REFUND ${esc(refund.status.toUpperCase())}</strong><small>${refund.status === "approved" ? (refund.payoutConfirmedAt ? "Payout confirmed." : "Awaiting payout confirmation.") : refund.status === "pending" ? "The store is reviewing your request." : "Your request was declined."}</small>${refund.decisionNote ? `<small>${esc(refund.decisionNote)}</small>` : ""}</div>`
+      : refund?.canRequest ? `<div class="acct-actions"><button type="button" class="acct-primary" data-open-refund="${esc(order.id)}">REQUEST REFUND</button>${ui.openRefund === order.id ? `<form class="acct-review-form" data-refund-form="${esc(order.id)}"><label class="acct-field"><span>REASON FOR REFUND</span><textarea name="reason" required minlength="5" maxlength="1000" rows="3"></textarea></label><small>Request the full order amount of ${money(order.total)} within 7 days of delivery.</small><div class="acct-form-actions"><button type="submit" class="acct-primary">SUBMIT REQUEST</button><button type="button" data-close-refund>CANCEL</button></div></form>` : ""}</div>` : "";
+    return `<article class="acct-order"><header><div><span class="eyebrow">ORDER ${esc(order.id)}</span><small>PLACED ${when(order.createdAt)} · ${paymentLabel}</small></div><strong>${money(order.total)}</strong></header>${tracker}${payNow}${courier}<div class="acct-items">${items}</div>${cancelBox}${refundBox}<footer><span>SUBTOTAL ${money(order.subtotal)}</span><span>DELIVERY ${money(order.deliveryFee)}</span><span>UPDATED ${when(order.updatedAt)}</span></footer></article>`;
   }
 
   function ordersView() {
@@ -116,6 +120,8 @@
   page.addEventListener("click", async (event) => {
     const t = event.target.closest("button");
     if (!t) return;
+    if (t.dataset.openRefund) { ui.openRefund = t.dataset.openRefund; render(); return; }
+    if (t.hasAttribute("data-close-refund")) { ui.openRefund = null; render(); return; }
     if (t.dataset.tab) { ui.tab = t.dataset.tab; history.replaceState(null, "", "/account?tab=" + ui.tab); ui.notice = ""; render(); return; }
     if (t.dataset.openReview) { ui.openReview = ui.openReview === t.dataset.openReview ? null : t.dataset.openReview; render(); return; }
     if (t.hasAttribute("data-close-review")) { ui.openReview = null; render(); return; }
@@ -163,6 +169,10 @@
     event.preventDefault();
     const form = event.target; const submit = form.querySelector("[type=submit]"); submit.disabled = true;
     try {
+      if (form.hasAttribute("data-refund-form")) {
+        await api.request(`/api/customer/orders/${encodeURIComponent(form.dataset.refundForm)}/refund`, { method: "POST", body: JSON.stringify({ reason: form.elements.reason.value }) });
+        ui.openRefund = null; await loadOrders(); notify("Refund request submitted for review.", "ok"); return;
+      }
       if (form.hasAttribute("data-review-form")) {
         const rating = Number(form.elements.rating.value);
         if (!rating) { submit.disabled = false; notify("Tap the stars to choose a rating first.", "error"); return; }
