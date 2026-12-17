@@ -324,9 +324,9 @@ const REPORT_GROUP_EXPRESSIONS = {
   color: { key: "color", label: "color", group: "color" }
 };
 function completedSalesCteSql() {
-  return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,l.units_sold,l.revenue,l.gross_profit,l.uses_estimated_cost FROM public.jacoh_net_sale_lines l JOIN public.products p ON p.id::text=l.product_id WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
+  return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,l.units_sold,l.revenue,CASE WHEN r.id IS NULL THEN l.gross_profit ELSE 0 END gross_profit,CASE WHEN r.id IS NOT NULL THEN -l.gross_profit ELSE 0 END refund_cost,COALESCE(r.amount,0) refund_amount,l.uses_estimated_cost FROM public.jacoh_net_sale_lines l JOIN public.products p ON p.id::text=l.product_id LEFT JOIN public.jacoh_refund_requests r ON l.transaction_id='online:'||r.order_id AND r.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid AND r.status='approved' WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
     " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue," +
-    " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,bool_or(uses_estimated_cost) uses_estimated_cost" +
+    " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(refund_cost),0)::numeric refund_cost,COALESCE(MAX(refund_amount),0)::numeric refund_amount,COALESCE(SUM(units_sold),0)::bigint units_sold,bool_or(uses_estimated_cost) uses_estimated_cost" +
     " FROM completed_sale_lines GROUP BY transaction_id,created_at,channel,payment_method,courier)";
 }
 function isValidReportDate(value) {
@@ -395,7 +395,7 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
   const dateParams = [from, from, to, to];
   const [summaryRows] = await pool.execute(
     salesCte + " SELECT COUNT(transaction_id) FILTER (WHERE units_sold>0)::int completed_sales,COALESCE(SUM(revenue),0)::numeric revenue," +
-    "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(units_sold),0)::bigint units_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
+    "COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(SUM(refund_cost),0)::numeric refund_cost,COALESCE(SUM(refund_amount),0)::numeric refund_amount,COALESCE(SUM(units_sold),0)::bigint units_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales" + dateWhere,
     dateParams
   );
@@ -458,6 +458,8 @@ async function loadOwnerReportsData(pool, rawFrom, rawTo, rawBreakdown, period =
     breakdownOptions: REPORT_BREAKDOWNS,
     metrics: {
       revenue: Number(summary.revenue || 0), grossProfit: Number(summary.gross_profit || 0),
+      refundAmount: Number(summary.refund_amount || 0), refundCost: Number(summary.refund_cost || 0),
+      netProfit: Number(summary.gross_profit || 0) - Number(summary.refund_cost || 0),
       completedSales: Number(summary.completed_sales || 0), unitsSold: Number(summary.units_sold || 0),
       estimatedSales: Number(summary.estimated_sales || 0)
     },
@@ -508,22 +510,23 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const monthStart = String(clockRows[0]?.month_start || today);
   const from = period === "today" ? today : period === "week" ? weekStart : monthStart;
   const to = today;
-  const granularity = "day";
+  const granularity = period === "week" ? "weekday" : "day";
   const salesCte = completedSalesCteSql();
   const startTime = "(?::date::timestamp AT TIME ZONE 'Asia/Manila')";
   const endTime = "((?::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila')";
   const summaryQuery = salesCte + " SELECT COUNT(transaction_id) FILTER (WHERE units_sold>0) transactions,COALESCE(SUM(revenue),0) revenue," +
-    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
+    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(refund_cost),0) refund_cost,COALESCE(SUM(refund_amount),0) refund_amount,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const todayQuery = salesCte + " SELECT COUNT(transaction_id) FILTER (WHERE units_sold>0) transactions,COALESCE(SUM(revenue),0) revenue," +
-    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
+    "COALESCE(SUM(gross_profit),0) gross_profit,COALESCE(SUM(refund_cost),0) refund_cost,COALESCE(SUM(refund_amount),0) refund_amount,COALESCE(SUM(units_sold),0)::bigint items_sold,COUNT(*) FILTER(WHERE uses_estimated_cost)::int estimated_sales " +
     "FROM completed_sales WHERE created_at>=" + startTime + " AND created_at<" + endTime;
   const chartQuery = salesCte + ", calendar AS (SELECT generate_series(?::date,?::date,INTERVAL '1 day')::date sales_date) " +
     "SELECT calendar.sales_date::text sales_date,COALESCE(SUM(s.revenue),0) revenue FROM calendar " +
     "LEFT JOIN completed_sales s ON s.created_at >= (calendar.sales_date::timestamp AT TIME ZONE 'Asia/Manila') " +
-    "AND s.created_at < ((calendar.sales_date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila') " +
+    "AND s.created_at < ((calendar.sales_date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Asia/Manila') AND calendar.sales_date <= ?::date " +
     "GROUP BY calendar.sales_date ORDER BY calendar.sales_date";
-  const chartParams = [from, to];
+  const chartTo = period === "week" ? new Date(Date.parse(weekStart + "T00:00:00Z") + 6 * 86400000).toISOString().slice(0,10) : to;
+  const chartParams = [from, chartTo, to];
   const categoryQuery = salesCte + " SELECT category,COALESCE(SUM(units_sold),0)::bigint units_sold FROM completed_sale_lines " +
     "WHERE created_at>=" + startTime + " AND created_at<" + endTime + " GROUP BY category ORDER BY units_sold DESC,category";
   const productQuery = salesCte + " SELECT product_id,product_name name,COALESCE(SUM(units_sold),0)::bigint units_sold FROM completed_sale_lines " +
@@ -544,13 +547,13 @@ async function loadOwnerDashboardData(pool, selectedPeriod) {
   const summary = summaryRows[0] || {};
   const todaySummary = todayRows[0] || {};
   const selectedMetrics = {
-    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),estimatedSales:Number(summary.estimated_sales || 0),
+    revenue:Number(summary.revenue || 0),grossProfit:Number(summary.gross_profit || 0),refundAmount:Number(summary.refund_amount || 0),refundCost:Number(summary.refund_cost || 0),netProfit:Number(summary.gross_profit || 0)-Number(summary.refund_cost || 0),estimatedSales:Number(summary.estimated_sales || 0),
     transactions:Number(summary.transactions || 0),
     averageSale:Number(summary.transactions) ? Number(summary.revenue) / Number(summary.transactions) : 0,
     itemsSold:Number(summary.items_sold || 0)
   };
   const todayMetrics = {
-    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),estimatedSales:Number(todaySummary.estimated_sales || 0),
+    revenue:Number(todaySummary.revenue || 0),grossProfit:Number(todaySummary.gross_profit || 0),refundAmount:Number(todaySummary.refund_amount || 0),refundCost:Number(todaySummary.refund_cost || 0),netProfit:Number(todaySummary.gross_profit || 0)-Number(todaySummary.refund_cost || 0),estimatedSales:Number(todaySummary.estimated_sales || 0),
     transactions:Number(todaySummary.transactions || 0),
     averageSale:Number(todaySummary.transactions) ? Number(todaySummary.revenue) / Number(todaySummary.transactions) : 0,
     itemsSold:Number(todaySummary.items_sold || 0)
