@@ -460,7 +460,9 @@
     return '<div class="metric-grid">' +
       statCard("SALES REVENUE", money(metrics.revenue), "Completed online and walk-in sales", "₱") +
       statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
-        metrics.estimatedSales ? "Includes estimated costs for historical sales" : "Selling price less recorded item cost", "↗") +
+        "Completed sales excluding approved refunds", "↗") +
+      (metrics.refundAmount > 0 ? statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱") +
+        statCard("NET PROFIT", money(metrics.netProfit), "After unrecovered refunded-item costs", "↗") : "") +
       statCard("COMPLETED SALES", Number(metrics.completedSales) || 0, "Delivered orders and walk-in sales", "▤") +
       statCard("UNITS SOLD", Number(metrics.unitsSold) || 0, "Units in completed sales", "⬡") +
       '</div>';
@@ -674,6 +676,8 @@
       '</head><body><main><h1>JACOH Sales Report</h1><p>' + esc(date(data.from)) + ' – ' + esc(date(data.to)) +
       ' · ' + esc(data.breakdownLabel) + '</p><div class="metrics"><div class="metric">Sales revenue<strong>' + esc(money(summary.revenue)) +
       '</strong></div><div class="metric">Gross profit<strong>' + esc(money(summary.grossProfit)) +
+      '</strong></div><div class="metric">Refund Amount<strong>' + esc(money(summary.refundAmount)) +
+      '</strong></div><div class="metric">Net profit<strong>' + esc(money(summary.netProfit)) +
       '</strong></div><div class="metric">Completed sales<strong>' + esc(Number(summary.completedSales) || 0) +
       '</strong></div><div class="metric">Units sold<strong>' + esc(Number(summary.unitsSold) || 0) +
       '</strong></div></div><h2>Sales breakdown</h2><table><thead><tr><th>Group</th><th>Units sold</th><th>Revenue</th><th>Gross profit</th></tr></thead><tbody>' +
@@ -2249,7 +2253,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
       const y = 230 - i * 47.5;
       return '<line x1="70" x2="750" y1="'+y+'" y2="'+y+'" stroke="currentColor" opacity=".12"/><text x="60" y="'+(y+4)+'" text-anchor="end">'+esc(new Intl.NumberFormat("en-PH",{notation:"compact"}).format(max*i/4))+'</text>';
     }).join("");
-    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(point.item.tooltipLabel || String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
+    const marks = points.map((point,i) => '<rect x="'+(point.x-barWidth/2)+'" y="'+point.y+'" width="'+barWidth+'" height="'+(230-point.y)+'" rx="2" fill="currentColor"><title>'+esc(point.item.tooltipLabel || String(point.item.day).slice(0,10))+' · '+esc(money(point.item.revenue))+'</title></rect>' + (granularity === "weekday" || i === 0 || i === points.length-1 || i % Math.max(1,Math.ceil(points.length/(granularity === "month" ? 12 : 6))) === 0 ? '<text x="'+point.x+'" y="260" text-anchor="middle">'+esc(point.item.label || String(point.item.day).slice(5,10))+'</text>' : '')).join("");
     return '<svg class="dashboard-line-chart" viewBox="0 0 800 280" role="img" aria-label="Sales revenue for '+esc(periodLabel)+'"><title>'+esc(chartTitle)+' — vertical bars, PHP</title>'+grid+marks+'</svg>';
   }
 
@@ -2287,7 +2291,9 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
     const cards = [
       statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
       statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
-        metrics.estimatedSales ? "Includes estimated costs for historical sales" : "Selling price less item cost", "↗"),
+        "Completed sales excluding approved refunds", "↗"),
+      ...(metrics.refundAmount > 0 ? [statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱"),
+        statCard("NET PROFIT", money(metrics.netProfit), "After unrecovered refunded-item costs", "↗")] : []),
       statCard("TRANSACTIONS", Number(metrics.transactions) || 0, "Completed sales in this period", "▤"),
       statCard("AVERAGE SALE", money(metrics.averageSale), "Revenue divided by transactions", "₱"),
       statCard("ITEMS SOLD", Number(metrics.itemsSold) || 0, "Units in completed sales", "⬡"),
