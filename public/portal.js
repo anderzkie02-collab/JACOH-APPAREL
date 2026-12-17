@@ -1287,9 +1287,24 @@
     const max = Math.max(1, ...days.map((item) => item.amount));
     return `<div class="sales-chart" role="img" aria-label="Daily revenue for the last seven days">${days.map((item) => `<div class="chart-column" title="${esc(item.key)} · ${money(item.amount)}"><span style="height:${Math.max(2, item.amount / max * 100)}%"></span><small>${item.label}</small></div>`).join("")}</div>`;
   }
+  function openRefundPhoto(id, orderId) {
+    if (!/^\d+$/.test(String(id))) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "refund-photo-dialog";
+    dialog.setAttribute("aria-labelledby", "refund-photo-title");
+    dialog.innerHTML = '<div class="refund-photo-heading"><div><div class="eyebrow">CUSTOMER REQUEST</div><h2 id="refund-photo-title">Product photo</h2><p></p></div><button type="button" class="table-action" data-close-photo autofocus>CLOSE ×</button></div><div class="refund-photo-image"><img alt="Uploaded product photo" /><p hidden>Photo could not be loaded.</p></div>';
+    dialog.querySelector(".refund-photo-heading p").textContent = "Order " + String(orderId || "");
+    const image = dialog.querySelector("img");
+    image.addEventListener("error", () => { image.hidden = true; dialog.querySelector(".refund-photo-image p").hidden = false; }, { once: true });
+    image.src = "/api/admin/refunds/" + encodeURIComponent(id) + "/photo";
+    dialog.querySelector("[data-close-photo]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    root.append(dialog); dialog.showModal();
+  }
   function refundRequestsMarkup(requests = []) {
-    const rows = requests.map(r => `<tr><td>${esc(r.orderId)}</td><td>${esc(r.customerName)}</td><td>${esc(r.categoryLabel)}</td><td>${esc(r.reason)}</td><td>${r.hasPhoto ? `<a class="table-action" href="/api/admin/refunds/${encodeURIComponent(r.id)}/photo" target="_blank" rel="noopener">VIEW PHOTO ↗</a>` : "—"}</td><td>${money(r.amount)}</td><td>${esc(r.status)}${r.payoutConfirmedAt ? " · payout confirmed" : ""}</td><td>${r.status === "pending" ? `<button class="table-action" data-action="review-refund" data-id="${esc(r.id)}" data-decision="approved">APPROVE</button> <button class="table-action" data-action="review-refund" data-id="${esc(r.id)}" data-decision="rejected">REJECT</button>` : r.status === "approved" && !r.payoutConfirmedAt ? `<button class="table-action" data-action="confirm-refund-payout" data-id="${esc(r.id)}">CONFIRM PAYOUT</button>` : "—"}</td></tr>`).join("");
-    return `<section class="dashboard-panel table-panel"><div class="panel-heading"><div><div class="eyebrow">CUSTOMER REQUESTS</div><h2>Refund requests</h2></div></div><p class="panel-footnote">Approval deducts the full order from net sales. Stock stays unchanged. Arrange the payout separately, then confirm its reference.</p><div class="table-scroll"><table><thead><tr><th>ORDER</th><th>CUSTOMER</th><th>CATEGORY</th><th>DESCRIPTION</th><th>PHOTO</th><th>AMOUNT</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>${rows || '<tr><td colspan="8">No refund requests yet.</td></tr>'}</tbody></table></div></section>`;
+    const rows = requests.map(r => `<tr><td>${esc(r.orderId)}</td><td>${esc(r.customerName)}</td><td>${esc(r.categoryLabel)}</td><td>${esc(r.reason)}</td><td>${r.hasPhoto ? `<button type="button" class="table-action" data-action="view-refund-photo" data-id="${esc(r.id)}" data-order="${esc(r.orderId)}">VIEW PHOTO ↗</button>` : "—"}</td><td>${money(r.amount)}</td><td>${esc(r.status)}${r.payoutConfirmedAt ? " · payout confirmed" : ""}</td><td>${r.status === "pending" ? `<button class="table-action" data-action="review-refund" data-id="${esc(r.id)}" data-decision="approved">APPROVE</button> <button class="table-action" data-action="review-refund" data-id="${esc(r.id)}" data-decision="rejected">REJECT</button>` : r.status === "approved" && !r.payoutConfirmedAt ? `<button class="table-action" data-action="confirm-refund-payout" data-id="${esc(r.id)}">CONFIRM PAYOUT</button>` : "—"}</td></tr>`).join("");
+    return `<section class="dashboard-panel table-panel refund-requests-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">CUSTOMER REQUESTS</div><h2>Refund requests</h2></div></div><p class="panel-footnote">Approval deducts the full order from net sales. Stock stays unchanged. Arrange the payout separately, then confirm its reference.</p><div class="table-scroll"><table><thead><tr><th>ORDER</th><th>CUSTOMER</th><th>CATEGORY</th><th>DESCRIPTION</th><th>PHOTO</th><th>AMOUNT</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>${rows || '<tr><td colspan="8">No refund requests yet.</td></tr>'}</tbody></table></div></section>`;
   }
   function orderRows(orders) {
     if (!orders.length) return '<tr><td colspan="' + Number(dashboardData.orderColumnCount) + '" class="empty-table">No order and sales records match these filters.</td></tr>';
@@ -2907,6 +2922,7 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
     const action = button.dataset.action;
     if (dashboardData && !dashboardData.access.actions.includes(action)) { selectWorkspacePanel("overview", true); notify("Access denied", "workspace-message"); return; }
     try {
+      if (action === "view-refund-photo") { openRefundPhoto(button.dataset.id, button.dataset.order); return; }
       if (action === "review-refund") {
         const decision = button.dataset.decision;
         const note = window.prompt(`${decision === "approved" ? "Approve" : "Reject"} this refund? Add an optional note.`, "");

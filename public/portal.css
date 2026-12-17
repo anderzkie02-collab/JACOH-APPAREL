@@ -835,3 +835,24 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
   .stock-watch-item > :first-child { grid-column: 1 / -1; }
   .stock-watch-item .table-action { justify-self: start; }
 }
+
+.refund-requests-panel > .panel-heading { padding: 16px 17px 10px; }
+.refund-requests-panel > .panel-footnote { margin: 0; padding: 0 17px 14px; border-top: 0; line-height: 1.5; }
+.refund-photo-dialog {
+  box-sizing: border-box; width: min(460px, calc(100vw - 28px)); max-width: calc(100vw - 28px);
+  max-height: calc(100dvh - 28px); overflow: auto; padding: clamp(15px, 3vw, 22px);
+  border: 1px solid #d6d5cd; border-radius: 10px; background: #f5f4ef; color: #171914;
+  box-shadow: 0 12px 40px rgb(0 0 0 / .2);
+}
+.refund-photo-dialog::backdrop { background: rgb(0 0 0 / .48); }
+.refund-photo-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.refund-photo-heading h2 { margin: 5px 0 0; font-family: var(--display); font-size: 23px; line-height: 1.1; }
+.refund-photo-heading p { margin: 5px 0 0; color: #666b61; font-size: 12px; overflow-wrap: anywhere; }
+.refund-photo-image { display: grid; place-items: center; min-height: 70px; background: #eae9e2; border: 1px solid #deddd6; }
+.refund-photo-image img { display: block; width: 100%; max-height: min(52dvh, 360px); object-fit: contain; }
+.refund-photo-image [hidden] { display: none; }
+.refund-photo-image p { padding: 12px; color: #666b61; font-size: 12px; }
+@media (max-width: 700px) {
+  .refund-requests-panel > .panel-heading { padding: 13px 12px 10px; }
+  .refund-requests-panel > .panel-footnote { padding: 0 12px 12px; }
+}
