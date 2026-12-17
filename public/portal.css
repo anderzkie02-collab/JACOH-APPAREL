@@ -856,3 +856,9 @@ body.customer-inquiries-active > :not(#customer-inquiries-page) { display: none 
   .refund-requests-panel > .panel-heading { padding: 13px 12px 10px; }
   .refund-requests-panel > .panel-footnote { padding: 0 12px 12px; }
 }
+.order-list-disclosure { margin: 0 17px 16px; border: 1px solid #d3d2ca; }
+.order-list-disclosure > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 12px 14px; color: #555d32; background: #f8f7f2; font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.order-list-disclosure > summary::after { content: "▾"; margin-left: auto; }
+.order-list-disclosure[open] > summary::after { content: "▴"; }
+.order-list-disclosure > summary span { color: #65675d; font-size: 11px; font-weight: 600; letter-spacing: normal; text-transform: none; }
+.order-list-disclosure > summary:focus-visible { outline: 2px solid #88992d; outline-offset: 2px; }
