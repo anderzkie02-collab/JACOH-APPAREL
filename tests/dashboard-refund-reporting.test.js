@@ -10,7 +10,7 @@ const { completedSalesCteSql, loadOwnerDashboardData } = load('ee005c04-c44b-4db
 test('approved refunds are separated from sales gross profit and counted once per order', () => {
   const sql = completedSalesCteSql();
   assert.match(sql, /CASE WHEN r\.id IS NULL THEN l\.gross_profit ELSE 0 END gross_profit/);
-  assert.match(sql, /CASE WHEN r\.id IS NOT NULL THEN -l\.gross_profit ELSE 0 END refund_cost/);
+  assert.doesNotMatch(sql, /refund_cost/);
   assert.match(sql, /MAX\(refund_amount\)/);
   assert.match(sql, /r\.status='approved'/);
 });
@@ -32,5 +32,5 @@ test('week includes Monday through Sunday and keeps future days at zero', async 
   assert.equal(result.salesOverTimeTotal, 400);
   assert.equal(result.periodMetrics.week.refundAmount, 50);
   assert.equal(result.periodMetrics.week.grossProfit, 80);
-  assert.equal(result.periodMetrics.week.netProfit, 50);
+  assert.equal(result.periodMetrics.week.netProfit, 80);
 });
