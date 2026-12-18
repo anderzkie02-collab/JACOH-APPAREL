@@ -428,11 +428,12 @@ async function loadQuickReviews(productId) {
   const holder = document.querySelector(`[data-reviews-for="${productId}"]`);
   if (!holder) return;
   try {
-    const data = await window.JacohAPI.request(`/api/products/${encodeURIComponent(productId)}/reviews`);
+    const data = await window.JacohAPI.request(`/api/products/${encodeURIComponent(productId)}/reviews${new URLSearchParams(location.search).get("presentationDemo") === "1" ? "?presentationDemo=1" : ""}`);
     if (!holder.isConnected) return;
-    if (!data.summary.count) { holder.innerHTML = `<h3 class="reviews-title">CUSTOMER REVIEWS</h3><p class="reviews-empty">No reviews yet. Customers can review this piece after their order is delivered.</p>`; return; }
-    holder.innerHTML = `<h3 class="reviews-title">CUSTOMER REVIEWS</h3><div class="reviews-summary">${starsHTML(data.summary.average)} <b>${data.summary.average.toFixed(1)}</b> <span>/ 5 · ${data.summary.count} review${data.summary.count === 1 ? "" : "s"}</span></div>` +
-      data.reviews.map((item) => `<article class="review-item"><div class="review-head">${starsHTML(item.rating)}<b>${escapeHTML(item.reviewer)}</b><small>${reviewDate(item.createdAt)} · VERIFIED PURCHASE</small></div>${item.comment ? `<p>${escapeHTML(item.comment)}</p>` : ""}</article>`).join("");
+    if (data.presentationDemo) holder.innerHTML = `<p class="reviews-empty" role="status">Presentation Demo · Simulated feedback for demonstration.</p>`;
+    if (!data.summary.count) { holder.innerHTML = (data.presentationDemo ? `<p class="reviews-empty">Presentation Demo · Simulated feedback.</p>` : "") + `<h3 class="reviews-title">CUSTOMER REVIEWS</h3><p class="reviews-empty">No reviews yet. Customers can review this piece after their order is delivered.</p>`; return; }
+    holder.innerHTML = (data.presentationDemo ? `<p class="reviews-empty" role="status">Presentation Demo · Simulated feedback for demonstration.</p>` : "") + `<h3 class="reviews-title">CUSTOMER REVIEWS</h3><div class="reviews-summary">${starsHTML(data.summary.average)} <b>${data.summary.average.toFixed(1)}</b> <span>/ 5 · ${data.summary.count} review${data.summary.count === 1 ? "" : "s"}</span></div>` +
+      data.reviews.map((item) => `<article class="review-item"><div class="review-head">${starsHTML(item.rating)}<b>${escapeHTML(item.reviewer)}</b><small>${reviewDate(item.createdAt)}${data.presentationDemo ? "" : " · VERIFIED PURCHASE"}</small></div>${item.comment ? `<p>${escapeHTML(item.comment)}</p>` : ""}</article>`).join("");
   } catch { if (holder.isConnected) holder.innerHTML = ""; }
 }
 

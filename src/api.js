@@ -1164,6 +1164,25 @@ async function dispatchApi(request, response, url, pool) {
   }
   const publicReviewsRoute = route.match(/^\/api\/products\/([a-z0-9-]+)\/reviews$/i);
   if (method === "GET" && publicReviewsRoute) {
+    if (new URL(request.url, "http://localhost").searchParams.get("presentationDemo") === "1") {
+      const [days] = await pool.execute(
+        "SELECT (coalesce(o.jacoh_delivered_at,o.created_at) AT TIME ZONE 'Asia/Manila')::date::text day, count(DISTINCT o.id)::int n FROM orders o JOIN order_items i ON i.order_id=o.id JOIN products p ON p.id=i.product_id WHERE p.id=? AND p.organization_id=?::uuid AND o.status='completed' AND coalesce(o.jacoh_delivered_at,o.created_at)<=now() GROUP BY 1 HAVING count(DISTINCT o.id)>=3 ORDER BY 1 DESC LIMIT 3",
+        [publicReviewsRoute[1], "ee005c04-c44b-4db4-9964-eb3c41bd1534"]
+      );
+      const examples = [
+        { rating: 5, comment: "The fit is comfortable and the fabric feels good." },
+        { rating: 4, comment: "Easy to style with my everyday outfits." },
+        { rating: 5, comment: "I like the overall look and finish." }
+      ];
+      const reviews = days.map((row, index) => ({
+        ...examples[(index + publicReviewsRoute[1].length) % examples.length],
+        createdAt: row.day + "T12:00:00+08:00", reviewer: "Sample reviewer " + (index + 1)
+      }));
+      return json(response, 200, { presentationDemo: true, summary: {
+        count: reviews.length, average: reviews.length ? Math.round(reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length * 10) / 10 : 0
+      }, reviews });
+    }
+
     const [[summary]] = await pool.execute("SELECT COUNT(*) total,COALESCE(ROUND(AVG(rating),1),0) average FROM product_review_entries WHERE product_id=?", [publicReviewsRoute[1]]);
     const [rows] = await pool.execute("SELECT r.id,r.rating,r.comment,r.created_at createdAt,u.full_name reviewerName FROM product_review_entries r JOIN users u ON u.id=r.user_id WHERE r.product_id=? ORDER BY r.created_at DESC LIMIT 50", [publicReviewsRoute[1]]);
     return json(response, 200, { summary: { count: Number(summary.total), average: Number(summary.average) }, reviews: rows.map((row) => ({ id: Number(row.id), rating: Number(row.rating), comment: row.comment, createdAt: row.createdAt, reviewer: publicName(row.reviewerName) })) });
