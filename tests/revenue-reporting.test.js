@@ -11,6 +11,7 @@ const { completedSalesCteSql, loadOwnerDashboardData } = new Function(
 test("gross revenue retains refunded sales while net revenue excludes approved refunds", () => {
   const sql = completedSalesCteSql();
   assert.match(sql, /l\.revenue gross_revenue/);
+  assert.match(sql, /SUM\(gross_revenue\),0\)::numeric gross_revenue/);
   assert.match(sql, /CASE WHEN r\.id IS NULL THEN l\.revenue ELSE 0::numeric END revenue/);
   assert.match(sql, /r\.status='approved'/);
 });
