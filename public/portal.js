@@ -452,15 +452,15 @@
   function reportBreakdownTable(rows) {
     if (!rows.length) return '<tr><td colspan="4" class="empty-table">No rows for this selection.</td></tr>';
     return rows.map(row => '<tr><td>' + esc(row.label) + '</td><td>' + esc(Number(row.unitsSold) || 0) +
-      '</td><td>' + esc(money(row.revenue)) + '</td><td>' + esc(money(row.grossProfit)) + '</td></tr>').join("");
+      '</td><td>' + esc(money(row.grossRevenue)) + '</td><td>' + esc(money(row.netRevenue)) + '</td></tr>').join("");
   }
   function reportMetricCards(data) {
     if (!data?.metrics) return '<p class="empty-table">Loading report data…</p>';
     const metrics = data.metrics;
     return '<div class="metric-grid">' +
-      statCard("SALES REVENUE", money(metrics.revenue), "Completed online and walk-in sales", "₱") +
-      statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
-        "Completed sales excluding approved refunds", "↗") +
+      statCard("NET REVENUE", money(metrics.netRevenue), "Gross revenue less approved refunds", "₱") +
+      statCard("GROSS REVENUE", money(metrics.grossRevenue),
+        "Completed online and walk-in sales, including refunded orders", "↗") +
       (metrics.refundAmount > 0 ? statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱") : "") +
       statCard("COMPLETED SALES", Number(metrics.completedSales) || 0, "Delivered orders and walk-in sales", "▤") +
       statCard("UNITS SOLD", Number(metrics.unitsSold) || 0, "Units in completed sales", "⬡") +
@@ -529,8 +529,7 @@
       '<p class="panel-footnote" data-report-range-hint role="status" hidden></p>' +
       reportMetricCards(current) +
       '<div class="panel-footnote">' + (current.period === "all" ? "All completed sales" : current.from && current.to ? esc(date(current.from) + " – " + date(current.to)) : "Select a report period.") + '</div>' +
-      (current.metrics?.estimatedSales ? '<p class="panel-footnote">Gross profit includes estimated costs for generated historical sales. Original costs remain unchanged.</p>' :
-        current.metrics?.revenue > 0 && current.metrics?.grossProfit === 0 ? '<p class="panel-footnote">Gross profit is zero when recorded costs equal sales. Older online orders may use the current product cost when FIFO cost was not recorded.</p>' : "") +
+      '<p class="panel-footnote">Gross revenue includes refunded orders. Net revenue subtracts approved refunds.</p>' +
       '</section>' +
       '<div class="dashboard-grid dashboard-grid-secondary">' +
       '<section class="dashboard-panel sales-panel"><div class="panel-heading"><div><div class="eyebrow">SALES BY BREAKDOWN</div><h2>' +
@@ -539,8 +538,8 @@
       '<div class="chart-foot"><span>REVENUE BY ' + esc(String(current.breakdownLabel || "Date").toUpperCase()) + '</span><span>PHP</span></div></section>' +
       '<section class="dashboard-panel quick-panel"><div class="panel-heading"><div><div class="eyebrow">TOP PERFORMERS</div><h2>By sales revenue</h2></div></div>' +
       reportTopPerformers(current.topPerformers || []) + '</section></div>' +
-      '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">SALES BREAKDOWN</div><h2>Units, revenue and gross profit</h2></div></div>' +
-      '<div class="table-scroll"><table><thead><tr><th>GROUP</th><th>UNITS SOLD</th><th>REVENUE</th><th>GROSS PROFIT</th></tr></thead><tbody>' +
+      '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">SALES BREAKDOWN</div><h2>Units and revenue</h2></div></div>' +
+      '<div class="table-scroll"><table><thead><tr><th>GROUP</th><th>UNITS SOLD</th><th>GROSS REVENUE</th><th>NET REVENUE</th></tr></thead><tbody>' +
       reportBreakdownTable(current.breakdownRows || []) + '</tbody></table></div></section>' +
       '<section class="dashboard-panel table-panel"><div class="panel-heading panel-heading-table"><div><div class="eyebrow">INVENTORY HEALTH</div><h2>Current stock position</h2></div>' +
       '<button type="button" class="panel-link" data-action="export-inventory-report">EXPORT INVENTORY CSV ↗</button></div>' +
@@ -623,8 +622,8 @@
     const rows = data.breakdownRows || [];
     if (!rows.length) return notify("No rows to export for this selection.", "workspace-message");
     const csvRows = [
-      ["Group", "Units sold", "Revenue (PHP)", "Gross profit (PHP)"],
-      ...rows.map(row => [row.label, row.unitsSold, row.revenue, row.grossProfit])
+      ["Group", "Units sold", "Gross revenue (PHP)", "Net revenue (PHP)"],
+      ...rows.map(row => [row.label, row.unitsSold, row.grossRevenue, row.netRevenue])
     ];
     const csv = "\uFEFF" + csvRows.map(row => row.map(csvCell).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -660,8 +659,8 @@
     void recordReportActivity("print", "sales", data.from + " to " + data.to);
     const summary = data.metrics || {};
     const breakdownRows = (data.breakdownRows || []).map(row => '<tr><td>' + esc(row.label) + '</td><td>' +
-      esc(Number(row.unitsSold) || 0) + '</td><td>' + esc(money(row.revenue)) + '</td><td>' +
-      esc(money(row.grossProfit)) + '</td></tr>').join("") || '<tr><td colspan="4">No rows for this selection.</td></tr>';
+      esc(Number(row.unitsSold) || 0) + '</td><td>' + esc(money(row.grossRevenue)) + '</td><td>' +
+      esc(money(row.netRevenue)) + '</td></tr>').join("") || '<tr><td colspan="4">No rows for this selection.</td></tr>';
     const staffRows = (data.staffPerformance || []).map(row => '<tr><td>' + esc(row.staff) + '</td><td>' +
       esc(Number(row.sales) || 0) + '</td><td>' + esc(money(row.revenue)) + '</td></tr>').join("");
     const performerRows = (data.topPerformers || []).map(row => '<tr><td>' + esc(row.productName) + '</td><td>' +
@@ -673,12 +672,12 @@
     const html = '<!doctype html><html><head><meta charset="utf-8"><title>JACOH Sales Report</title>' +
       '<style>@page{size:A4;margin:16mm}body{font:14px Arial,sans-serif;color:#111;margin:0}h1{font-size:22px;margin:0 0 8px}h2{font-size:15px;margin:24px 0 8px}p{color:#555}table{width:100%;border-collapse:collapse;margin:10px 0 22px}th,td{padding:7px;border:1px solid #ccc;text-align:left}th{background:#eee}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.metric{border:1px solid #ccc;padding:10px}.metric strong{display:block;margin-top:5px}</style>' +
       '</head><body><main><h1>JACOH Sales Report</h1><p>' + esc(date(data.from)) + ' – ' + esc(date(data.to)) +
-      ' · ' + esc(data.breakdownLabel) + '</p><div class="metrics"><div class="metric">Sales revenue<strong>' + esc(money(summary.revenue)) +
-      '</strong></div><div class="metric">Gross profit<strong>' + esc(money(summary.grossProfit)) +
+      ' · ' + esc(data.breakdownLabel) + '</p><div class="metrics"><div class="metric">Net revenue<strong>' + esc(money(summary.netRevenue)) +
+      '</strong></div><div class="metric">Gross revenue<strong>' + esc(money(summary.grossRevenue)) +
       '</strong></div><div class="metric">Refund Amount<strong>' + esc(money(summary.refundAmount)) +
       '</strong></div><div class="metric">Completed sales<strong>' + esc(Number(summary.completedSales) || 0) +
       '</strong></div><div class="metric">Units sold<strong>' + esc(Number(summary.unitsSold) || 0) +
-      '</strong></div></div><h2>Sales breakdown</h2><table><thead><tr><th>Group</th><th>Units sold</th><th>Revenue</th><th>Gross profit</th></tr></thead><tbody>' +
+      '</strong></div></div><h2>Sales breakdown</h2><table><thead><tr><th>Group</th><th>Units sold</th><th>Gross revenue</th><th>Net revenue</th></tr></thead><tbody>' +
       breakdownRows + '</tbody></table><h2>Staff performance</h2><table><thead><tr><th>Staff</th><th>Sales count</th><th>Walk-in revenue</th></tr></thead><tbody>' +
       (staffRows || '<tr><td colspan="3">No staff sales recorded for this period.</td></tr>') +
       '</tbody></table><h2>Top performers</h2><table><thead><tr><th>Product</th><th>Units sold</th><th>Revenue</th></tr></thead><tbody>' +
@@ -2287,9 +2286,9 @@ function dashboardSalesChart(values, periodLabel, granularity = "day", chartTitl
     ).join("");
     const rangeControls = '<div class="dashboard-period-controls"><div class="order-filters" role="group" aria-label="Dashboard sales period">' + periods + '</div></div>';
     const cards = [
-      statCard("REVENUE", money(metrics.revenue), "Delivered online orders and walk-in sales", "₱"),
-      statCard(metrics.estimatedSales ? "ESTIMATED GROSS PROFIT" : "GROSS PROFIT", money(metrics.grossProfit),
-        "Completed sales excluding approved refunds", "↗"),
+      statCard("NET REVENUE", money(metrics.netRevenue), "Gross revenue less approved refunds", "₱"),
+      statCard("GROSS REVENUE", money(metrics.grossRevenue),
+        "Completed online and walk-in sales, including refunded orders", "↗"),
       ...(metrics.refundAmount > 0 ? [statCard("Refund Amount", money(metrics.refundAmount), "Approved refunds", "₱")] : []),
       statCard("TRANSACTIONS", Number(metrics.transactions) || 0, "Completed sales in this period", "▤"),
       statCard("AVERAGE SALE", money(metrics.averageSale), "Revenue divided by transactions", "₱"),
