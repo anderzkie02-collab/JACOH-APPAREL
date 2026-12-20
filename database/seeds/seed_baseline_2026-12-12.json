@@ -1,0 +1,15 @@
+{
+  "capturedBeforeSeed": "2026-12-12",
+  "store": "JACOH Apparel",
+  "existingRealOrders": 23,
+  "existingOrderItems": 23,
+  "existingCustomers": 6,
+  "products": 2,
+  "variants": 6,
+  "productStockTotal": 85,
+  "variantStockTotal": 85,
+  "walkInSales": 0,
+  "walkInSaleItems": 0,
+  "seedRowsAddedToExistingTables": false,
+  "piiIncluded": false
+}
