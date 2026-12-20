@@ -325,7 +325,7 @@ const REPORT_GROUP_EXPRESSIONS = {
 };
 function completedSalesCteSql() {
   return "WITH completed_sale_lines AS (SELECT l.transaction_id,l.created_at,l.channel,CASE WHEN l.channel='Walk-in' THEN 'cash' ELSE l.payment_method END payment_method,l.courier,l.product_id,l.product_name,l.category,l.size,l.color,CASE WHEN r.id IS NULL THEN l.units_sold ELSE 0::bigint END units_sold,CASE WHEN r.id IS NULL THEN l.revenue ELSE 0::numeric END revenue,l.revenue gross_revenue,CASE WHEN r.id IS NULL THEN l.gross_profit ELSE 0 END gross_profit,COALESCE(r.amount,0) refund_amount,l.uses_estimated_cost FROM public.jacoh_reporting_sale_lines l JOIN public.products p ON p.id::text=l.product_id LEFT JOIN public.jacoh_refund_requests r ON l.transaction_id='online:'||r.order_id AND r.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid AND r.status='approved' WHERE p.organization_id='" + JACOH_ORGANIZATION_ID + "'::uuid), completed_sales AS (" +
-    " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue," +
+    " SELECT transaction_id,created_at,channel,payment_method,courier,COALESCE(SUM(revenue),0)::numeric revenue,COALESCE(SUM(gross_revenue),0)::numeric gross_revenue," +
     " COALESCE(SUM(gross_profit),0)::numeric gross_profit,COALESCE(MAX(refund_amount),0)::numeric refund_amount,COALESCE(SUM(units_sold),0)::bigint units_sold,bool_or(uses_estimated_cost) uses_estimated_cost" +
     " FROM completed_sale_lines GROUP BY transaction_id,created_at,channel,payment_method,courier)";
 }
